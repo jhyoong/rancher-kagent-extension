@@ -24,7 +24,8 @@ import { Choice } from '../utils/decide';
 import { Pause, validUuid } from '../utils/pause';
 import { decidedItems, FORBIDDEN_MSG, prepareResume } from '../utils/resume';
 import {
-  Conversation, FOLLOW_INTERVAL_MS, HistoryError, followTranscript, getTranscript, groupByDay, listConversations
+  Conversation, FOLLOW_INTERVAL_MS, FOLLOW_TRIES, HistoryError,
+  followTranscript, getTranscript, groupByDay, listConversations, retryFailed
 } from '../utils/history';
 import { Transcript } from '../utils/normalise';
 import { MAX_REPLY_MS } from '../utils/limits';
@@ -188,6 +189,9 @@ export default defineComponent({
   },
 
   beforeUnmount() {
+    // The epoch first: an aborted reply ends cancelled with running:true and
+    // would otherwise start a follow on the unmounted page.
+    this.epoch++;
     this.abort?.abort();
     this.stopFollowing();
     this.historySeq++;
@@ -410,7 +414,8 @@ export default defineComponent({
      * shows every read; after a live reply the streamed turns stay until the
      * stored transcript settles and replaces them. A conversation kagent
      * never stored (stopped before it got the message) is not-found: the
-     * live turns stay and the composer comes back.
+     * live turns stay and the composer comes back. A failed read (flaky
+     * ingress) is retried FOLLOW_TRIES times before the follow gives up.
      */
     async follow(live: boolean) {
       this.stopFollowing();
@@ -424,7 +429,11 @@ export default defineComponent({
       this.followAbort = abort;
       this.following = true;
       try {
-        settled = await followTranscript(() => getTranscript(target, csrf, contextId), {
+        const load = retryFailed(() => getTranscript(target, csrf, contextId), {
+          tries: FOLLOW_TRIES, intervalMs: FOLLOW_INTERVAL_MS, signal: abort.signal
+        });
+
+        settled = await followTranscript(load, {
           intervalMs: FOLLOW_INTERVAL_MS,
           maxMs:      MAX_REPLY_MS,
           signal:     abort.signal,

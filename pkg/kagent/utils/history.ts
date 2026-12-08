@@ -261,3 +261,35 @@ export async function followTranscript(
     }
   }
 }
+
+/** Failed reads in a row before a follow gives up (the portal's POLL_TRIES). */
+export const FOLLOW_TRIES = 3;
+
+/**
+ * load, retried: a read that fails for a reason other than not-found,
+ * expired or forbidden (a 502/503 from a flaky ingress, a dropped
+ * connection) is tried again after intervalMs, up to tries reads per call;
+ * then the last error is thrown. Rejects with an AbortError if signal aborts
+ * while waiting.
+ */
+export function retryFailed(
+  load: () => Promise<Transcript>,
+  opts: { tries: number; intervalMs: number; signal: AbortSignal }
+): () => Promise<Transcript> {
+  const { tries, intervalMs, signal } = opts;
+
+  return async() => {
+    for (let n = 1; ; n++) {
+      try {
+        return await load();
+      } catch (e) {
+        const code = e instanceof HistoryError ? e.code : 'failed';
+
+        if (code !== 'failed' || n >= tries) {
+          throw e;
+        }
+      }
+      await sleep(intervalMs, signal);
+    }
+  };
+}

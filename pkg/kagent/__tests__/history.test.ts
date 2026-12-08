@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, no-undef, camelcase */
 import {
-  Conversation, followTranscript, getPaused, getTranscript, groupByDay, HistoryError, HistoryErrorCode, listConversations
+  Conversation, FOLLOW_TRIES, followTranscript, getPaused, getTranscript, groupByDay, HistoryError, HistoryErrorCode, listConversations, retryFailed
 } from '../utils/history';
 import { Transcript } from '../utils/normalise';
 import { KagentTarget } from '../utils/kagent';
@@ -445,5 +445,113 @@ describe('followTranscript', () => {
     jest.advanceTimersByTime(3000);
     expect(await settled).toBe('not-found');
     expect(load).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('retryFailed', () => {
+  const ok: Transcript = { turns: [], running: false };
+
+  afterEach(() => {
+    expect(jest.getTimerCount()).toBe(0); // no leaked timers
+    jest.useRealTimers();
+  });
+
+  const flush = async() => {
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+  };
+
+  /** A load that fails with each of errs in turn, then succeeds. */
+  function failing(...errs: unknown[]) {
+    let calls = 0;
+
+    return jest.fn(async(): Promise<Transcript> => {
+      if (calls < errs.length) {
+        throw errs[calls++];
+      }
+      calls++;
+
+      return ok;
+    });
+  }
+
+  it('matches the portal: 3 reads in a row before giving up', () => {
+    jest.useFakeTimers('modern');
+    expect(FOLLOW_TRIES).toBe(3);
+  });
+
+  it('retries a failed read after intervalMs, then succeeds', async() => {
+    jest.useFakeTimers('modern');
+    const load = failing(new HistoryError('failed'), new Error('network'));
+    const p = retryFailed(load, {
+      tries: 3, intervalMs: 3000, signal: new AbortController().signal
+    })();
+
+    await flush();
+    expect(load).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(2999);
+    await flush();
+    expect(load).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
+    await flush();
+    expect(load).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(3000);
+    expect(await p).toBe(ok);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up after tries failed reads with the last error', async() => {
+    jest.useFakeTimers('modern');
+    const load = failing(new HistoryError('failed', 'a'), new HistoryError('failed', 'b'), new HistoryError('failed', 'c'));
+    const settled = retryFailed(load, {
+      tries: 3, intervalMs: 3000, signal: new AbortController().signal
+    })().then(() => 'resolved', (e) => e.message);
+
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      jest.advanceTimersByTime(3000);
+    }
+    expect(await settled).toBe('c');
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['not-found', 'expired', 'forbidden'] as HistoryErrorCode[])('does not retry %s', async(c) => {
+    jest.useFakeTimers('modern');
+    const load = failing(new HistoryError(c));
+    const settled = retryFailed(load, {
+      tries: 3, intervalMs: 3000, signal: new AbortController().signal
+    })().then(() => 'resolved', (e) => e.code);
+
+    expect(await settled).toBe(c);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('abort during the retry wait stops it', async() => {
+    jest.useFakeTimers('modern');
+    const load = failing(new HistoryError('failed'));
+    const ac = new AbortController();
+    const settled = retryFailed(load, {
+      tries: 3, intervalMs: 3000, signal: ac.signal
+    })().then(() => 'resolved', (e) => e.name);
+
+    await flush();
+    ac.abort();
+    expect(await settled).toBe('AbortError');
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts failures per call: a later call gets its tries again', async() => {
+    jest.useFakeTimers('modern');
+    const load = failing(new HistoryError('failed'), new HistoryError('failed'));
+    const read = retryFailed(load, {
+      tries: 2, intervalMs: 3000, signal: new AbortController().signal
+    });
+    const first = read().then(() => 'resolved', (e) => e.code);
+
+    await flush();
+    jest.advanceTimersByTime(3000);
+    expect(await first).toBe('failed');
+    expect(await read()).toBe(ok);
   });
 });
