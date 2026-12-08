@@ -1,0 +1,35 @@
+{
+  "name": "kagent",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@rancher/shell": "3.0.8"
+  },
+  "resolutions": {
+    "@types/node": "~20.10.0",
+    "@types/lodash": "4.17.5"
+  },
+  "scripts": {
+    "dev": "NODE_ENV=dev ./node_modules/.bin/vue-cli-service serve",
+    "build": "./node_modules/.bin/vue-cli-service build",
+    "clean": "./node_modules/@rancher/shell/scripts/clean",
+    "build-pkg": "./node_modules/@rancher/shell/scripts/build-pkg.sh",
+    "serve-pkgs": "./node_modules/@rancher/shell/scripts/serve-pkgs",
+    "publish-pkgs": "./node_modules/@rancher/shell/scripts/extension/publish",
+    "parse-tag-name": "./node_modules/@rancher/shell/scripts/extension/parse-tag-name",
+    "test": "jest",
+    "lint": "eslint --ext .js,.ts,.vue pkg"
+  },
+  "devDependencies": {
+    "@types/jest": "27.5.2",
+    "@types/lodash": "4.17.5",
+    "@types/webpack-env": "1.18.8",
+    "@vue/eslint-config-standard": "6.1.0",
+    "@vue/eslint-config-typescript": "9.1.0",
+    "eslint-plugin-node": "11.1.0",
+    "eslint-plugin-promise": "6.1.1"
+  }
+}

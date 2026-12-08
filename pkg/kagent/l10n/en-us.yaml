@@ -1,0 +1,6 @@
+product:
+  kagent: kagent
+
+kagent:
+  nav:
+    chat: Chat
