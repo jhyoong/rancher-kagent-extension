@@ -6,7 +6,7 @@
 import { defineComponent } from 'vue';
 import {
   DEFAULT_TARGET, KagentTarget, HttpError, canProxy, getAgentCard, getVersion,
-  newId, readCsrfCookie, openStream
+  newId, readCsrfCookie, openStream, streamBody
 } from '../utils/kagent';
 import { A2AEvent } from '../utils/events';
 import { applyEvent, TurnItem } from '../utils/transcript';
