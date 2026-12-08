@@ -45,7 +45,9 @@ describe('formatResult', () => {
 
 describe('argsSummary', () => {
   it('joins up to three string/number values', () => {
-    expect(argsSummary({ ns: 'kube-system', n: 3, deep: { x: 1 }, b: true, c: 'z', d: 'w' })).toBe('kube-system, 3, z');
+    expect(argsSummary({
+      ns: 'kube-system', n: 3, deep: { x: 1 }, b: true, c: 'z', d: 'w'
+    })).toBe('kube-system, 3, z');
   });
 
   it('caps at 60 characters with an ellipsis', () => {

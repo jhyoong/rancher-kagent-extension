@@ -6,7 +6,7 @@
 import { defineComponent } from 'vue';
 import {
   DEFAULT_TARGET, KagentTarget, HttpError, canProxy, getAgentCard, getVersion,
-  newId, readCsrfCookie, sendMessageStream
+  newId, readCsrfCookie, openStream
 } from '../utils/kagent';
 import { A2AEvent } from '../utils/events';
 import { applyEvent, TurnItem } from '../utils/transcript';
@@ -253,7 +253,7 @@ export default defineComponent({
       this.abort = new AbortController();
 
       try {
-        const open = await sendMessageStream(this.target, this.csrf(), { text, contextId: this.contextId }, this.abort.signal);
+        const open = await openStream(this.target, this.csrf(), streamBody({ text, contextId: this.contextId }), this.abort.signal);
 
         d.status = open.status;
         d.contentType = open.contentType;
