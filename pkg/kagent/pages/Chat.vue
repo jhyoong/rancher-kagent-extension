@@ -10,22 +10,34 @@ import Composer from '../components/Composer.vue';
 import AgentTurn from '../components/AgentTurn.vue';
 import Diagnostics from '../components/Diagnostics.vue';
 import PauseCard from '../components/PauseCard.vue';
+import HistoryList from '../components/HistoryList.vue';
 import { QUERY_AGENT, QUERY_CONVERSATION } from '../config';
 import {
   AgentRef, DEFAULT_TARGET, KagentTarget, StreamItem,
   newId, openStream, parseRef, readCsrfCookie, refString, streamBody
 } from '../utils/kagent';
 import { AgentOption, buildAgentList, listAgents } from '../utils/agents';
-import { CheckResult, runCheck } from '../utils/check';
+import { CheckResult, runCheck, EXPIRED_MSG } from '../utils/check';
 import { ReplyOutcome, runReply } from '../utils/reply';
 import { Turn } from '../utils/transcript';
 import { Choice } from '../utils/decide';
-import { Pause } from '../utils/pause';
-import { decidedItems, prepareResume } from '../utils/resume';
+import { Pause, validUuid } from '../utils/pause';
+import { decidedItems, FORBIDDEN_MSG, prepareResume } from '../utils/resume';
+import {
+  Conversation, FOLLOW_INTERVAL_MS, HistoryError, followTranscript, getTranscript, groupByDay, listConversations
+} from '../utils/history';
+import { Transcript } from '../utils/normalise';
+import { MAX_REPLY_MS } from '../utils/limits';
 
 const MAX_LOG = 1000;
 const STORAGE_PREFIX = 'kagent.agent.';
 const CHECKING_MSG = 'Checking kagent access…';
+const WORKING_MSG = 'kagent is still working on this reply…';
+const LOADING_CONV_MSG = 'Loading conversation…';
+const LIST_FAILED_MSG = "Couldn't load conversations.";
+const CONV_NOT_FOUND_MSG = 'Conversation not found. Start a new conversation.';
+const CONV_FAILED_MSG = "Couldn't load conversation history. Open it again to retry.";
+const FOLLOW_FAILED_MSG = "Couldn't follow this reply; kagent may still be working on it. Open the conversation again to see where it is.";
 
 const DEFAULT_AGENT: AgentRef = { namespace: DEFAULT_TARGET.agentNamespace, name: DEFAULT_TARGET.agentName };
 
@@ -38,6 +50,32 @@ interface ChatTurn extends Turn {
   taskId: string;
   /** why the last decision on this turn's step wasn't sent */
   pauseMsg: string;
+}
+
+/** The page's turns for a stored transcript; the last one carries what the
+ *  conversation is waiting on, if anything. */
+function chatTurns(tr: Transcript): ChatTurn[] {
+  const turns: ChatTurn[] = tr.turns.map((t) => ({
+    ...t, error: '', pause: null, taskId: '', pauseMsg: ''
+  }));
+
+  if (tr.pending) {
+    if (!turns.length) {
+      turns.push({
+        user: '', items: [], state: '', error: '', pause: null, taskId: '', pauseMsg: ''
+      });
+    }
+    const last = turns[turns.length - 1];
+
+    last.pause = tr.pending.pause;
+    last.taskId = tr.pending.taskId;
+  }
+
+  return turns;
+}
+
+function historyCode(e: unknown): string {
+  return e instanceof HistoryError ? e.code : 'failed';
 }
 
 function readStored(key: string): string {
@@ -60,26 +98,44 @@ export default defineComponent({
   name: 'KagentChat',
 
   components: {
-    Banner, AgentPicker, Composer, AgentTurn, Diagnostics, PauseCard
+    Banner, AgentPicker, Composer, AgentTurn, Diagnostics, PauseCard, HistoryList
   },
 
   data() {
     return {
-      agent:       { ...DEFAULT_AGENT } as AgentRef,
+      agent:          { ...DEFAULT_AGENT } as AgentRef,
       /** ready agents from kagent; null if the list failed or isn't loaded */
-      live:        null as AgentOption[] | null,
-      check:       null as CheckResult | null,
-      checkSeq:    0,
+      live:           null as AgentOption[] | null,
+      check:          null as CheckResult | null,
+      checkSeq:       0,
       /** bumped whenever the conversation is reset; a reply that outlives
        *  its conversation doesn't touch the page */
-      epoch:       0,
-      contextId:   '',
-      turns:       [] as ChatTurn[],
-      busy:        false,
-      abort:       null as AbortController | null,
-      outcome:     null as ReplyOutcome | null,
-      log:         [] as StreamItem[],
-      checkingMsg: CHECKING_MSG,
+      epoch:          0,
+      contextId:      '',
+      turns:          [] as ChatTurn[],
+      busy:           false,
+      abort:          null as AbortController | null,
+      outcome:        null as ReplyOutcome | null,
+      log:            [] as StreamItem[],
+      checkingMsg:    CHECKING_MSG,
+      workingMsg:     WORKING_MSG,
+      loadingConvMsg: LOADING_CONV_MSG,
+
+      // Sidebar: the agent's conversations as last listed, at listedAt.
+      conversations:  [] as Conversation[],
+      listedAt:       0,
+      notListed:      false,
+      historyLoading: false,
+      historyError:   '',
+      historySeq:     0,
+
+      /** opening a stored conversation */
+      loadingConv: false,
+      /** following a turn kagent hasn't finished; no new message meanwhile */
+      following:   false,
+      followAbort: null as AbortController | null,
+      /** why the open conversation couldn't be loaded or followed */
+      convMsg:     '',
     };
   },
 
@@ -109,6 +165,16 @@ export default defineComponent({
     ready(): boolean {
       return this.check?.outcome === 'ready';
     },
+
+    /** no new message or decision: a reply streams, or kagent may still be
+     *  working on the conversation's last turn */
+    held(): boolean {
+      return this.busy || this.following || this.loadingConv;
+    },
+
+    groups(): ReturnType<typeof groupByDay> {
+      return groupByDay(this.conversations, this.listedAt);
+    },
   },
 
   watch: {
@@ -123,6 +189,8 @@ export default defineComponent({
 
   beforeUnmount() {
     this.abort?.abort();
+    this.stopFollowing();
+    this.historySeq++;
   },
 
   methods: {
@@ -148,6 +216,12 @@ export default defineComponent({
       this.reset();
       this.loadAgents();
       this.refreshCheck();
+      this.loadHistory();
+      const c = this.$route.query[QUERY_CONVERSATION];
+
+      if (typeof c === 'string' && validUuid(c)) {
+        this.openConversation(c);
+      }
     },
 
     async loadAgents() {
@@ -190,22 +264,194 @@ export default defineComponent({
       query[QUERY_AGENT] = refString(ref);
       delete query[QUERY_CONVERSATION];
       this.$router.replace({ query }).catch(() => undefined);
-      this.newConversation();
+      this.reset();
       this.refreshCheck();
+      this.loadHistory();
     },
 
     newConversation() {
       if (!this.busy) {
         this.reset();
+        this.setQueryConversation('');
       }
     },
 
     reset() {
       this.epoch++;
+      this.stopFollowing();
       this.contextId = '';
       this.turns = [];
       this.outcome = null;
       this.log = [];
+      this.loadingConv = false;
+      this.convMsg = '';
+    },
+
+    /** Sets ?c= to id, or drops it for ''. */
+    setQueryConversation(id: string) {
+      const query = { ...this.$route.query };
+
+      if ((query[QUERY_CONVERSATION] || '') === id) {
+        return;
+      }
+      if (id) {
+        query[QUERY_CONVERSATION] = id;
+      } else {
+        delete query[QUERY_CONVERSATION];
+      }
+      this.$router.replace({ query }).catch(() => undefined);
+    },
+
+    /** The session or the role went away: block the page like the access
+     *  check would. */
+    lostAccess(code: string): boolean {
+      if (code === 'expired') {
+        this.check = { outcome: 'expired', message: EXPIRED_MSG };
+      } else if (code === 'forbidden') {
+        this.check = { outcome: 'no-access', message: FORBIDDEN_MSG };
+      } else {
+        return false;
+      }
+
+      return true;
+    },
+
+    /** Lists the agent's conversations for the sidebar. A conversation
+     *  started here gets its ?c= once kagent lists it. */
+    async loadHistory() {
+      const seq = ++this.historySeq;
+      const target = this.target;
+      const csrf = this.csrf();
+
+      this.historyLoading = true;
+      this.historyError = '';
+      try {
+        const { list, notListed } = await listConversations(target, csrf);
+
+        if (seq !== this.historySeq) {
+          return;
+        }
+        this.conversations = list;
+        this.notListed = notListed;
+        this.listedAt = Date.now();
+        if (this.contextId && list.some((c) => c.id === this.contextId)) {
+          this.setQueryConversation(this.contextId);
+        }
+      } catch (e) {
+        if (seq !== this.historySeq) {
+          return;
+        }
+        const code = historyCode(e);
+
+        this.conversations = [];
+        this.notListed = false;
+        this.historyError = code === 'expired' ? EXPIRED_MSG : code === 'forbidden' ? FORBIDDEN_MSG : LIST_FAILED_MSG;
+      } finally {
+        if (seq === this.historySeq) {
+          this.historyLoading = false;
+        }
+      }
+    },
+
+    /** Replaces the turns with conversation id as kagent stored it, and
+     *  follows it if its last turn is still running. */
+    async openConversation(id: string) {
+      if (this.busy || !validUuid(id)) {
+        return;
+      }
+      this.reset();
+      this.contextId = id;
+      this.setQueryConversation(id);
+      const epoch = this.epoch;
+      const target = this.target;
+      const csrf = this.csrf();
+
+      this.loadingConv = true;
+      let tr: Transcript;
+
+      try {
+        tr = await getTranscript(target, csrf, id);
+      } catch (e) {
+        if (epoch !== this.epoch) {
+          return;
+        }
+        const code = historyCode(e);
+
+        this.loadingConv = false;
+        this.contextId = '';
+        if (!this.lostAccess(code)) {
+          this.convMsg = code === 'not-found' ? CONV_NOT_FOUND_MSG : CONV_FAILED_MSG;
+        }
+        if (code === 'not-found') {
+          this.setQueryConversation('');
+        }
+
+        return;
+      }
+      if (epoch !== this.epoch) {
+        return;
+      }
+      this.loadingConv = false;
+      this.turns = chatTurns(tr);
+      if (tr.running) {
+        this.follow(false);
+      }
+    },
+
+    stopFollowing() {
+      this.followAbort?.abort();
+      this.followAbort = null;
+      this.following = false;
+    },
+
+    /**
+     * Re-reads the conversation until kagent is done with its last turn,
+     * holding the composer meanwhile. An opened conversation (live false)
+     * shows every read; after a live reply the streamed turns stay until the
+     * stored transcript settles and replaces them. A conversation kagent
+     * never stored (stopped before it got the message) is not-found: the
+     * live turns stay and the composer comes back.
+     */
+    async follow(live: boolean) {
+      this.stopFollowing();
+      const abort = new AbortController();
+      const epoch = this.epoch;
+      const target = this.target;
+      const csrf = this.csrf();
+      const contextId = this.contextId;
+      let settled: Transcript | null = null;
+
+      this.followAbort = abort;
+      this.following = true;
+      try {
+        settled = await followTranscript(() => getTranscript(target, csrf, contextId), {
+          intervalMs: FOLLOW_INTERVAL_MS,
+          maxMs:      MAX_REPLY_MS,
+          signal:     abort.signal,
+          onUpdate:   (t) => {
+            if (!live && epoch === this.epoch) {
+              this.turns = chatTurns(t);
+            }
+          },
+        });
+      } catch (e) {
+        if (!abort.signal.aborted && epoch === this.epoch) {
+          const code = historyCode(e);
+
+          if (code !== 'not-found' && !this.lostAccess(code)) {
+            this.convMsg = FOLLOW_FAILED_MSG;
+          }
+        }
+      } finally {
+        if (this.followAbort === abort) {
+          this.followAbort = null;
+          this.following = false;
+        }
+      }
+      if (settled && epoch === this.epoch) {
+        this.turns = chatTurns(settled);
+        this.loadHistory();
+      }
     },
 
     stop() {
@@ -213,7 +459,7 @@ export default defineComponent({
     },
 
     async send(text: string) {
-      if (this.busy || !this.ready) {
+      if (this.held || !this.ready) {
         return;
       }
       if (!this.contextId) {
@@ -233,7 +479,7 @@ export default defineComponent({
     async decide(i: number, choices: Record<string, Choice>, answers: string[][] | null) {
       const t = this.turns[i];
 
-      if (this.busy || !this.ready || !t || !t.pause) {
+      if (this.held || !this.ready || !t || !t.pause) {
         return;
       }
       const epoch = this.epoch;
@@ -291,6 +537,7 @@ export default defineComponent({
       // in place and those changes must render while the reply streams.
       const turn = this.turns[this.turns.length - 1];
       const abort = new AbortController();
+      let settle: 'follow' | 'list' | '' = '';
 
       this.abort = abort;
       try {
@@ -321,15 +568,23 @@ export default defineComponent({
         // access check would, instead of letting every send fail.
         if (outcome.result === 'expired' || outcome.result === 'no-access') {
           this.check = { outcome: outcome.result, message: outcome.error || '' };
+        } else {
+          // kagent may still be working (cut off, stopped): follow the stored
+          // transcript before another message goes to this conversation.
+          settle = outcome.running ? 'follow' : 'list';
         }
-        // outcome.running (kagent may still be working): following the stored
-        // transcript comes with history (Task 10); for now the error is shown
-        // and the composer re-enabled.
       } finally {
         if (this.abort === abort) {
           this.abort = null;
         }
+        // follow() holds the composer before busy drops: no gap for a send.
+        if (settle === 'follow' && epoch === this.epoch) {
+          this.follow(true);
+        }
         this.busy = false;
+      }
+      if (settle === 'list' && epoch === this.epoch) {
+        this.loadHistory();
       }
     },
   },
@@ -346,13 +601,6 @@ export default defineComponent({
         :disabled="busy"
         @update:model-value="onAgent"
       />
-      <button
-        class="btn btn-sm role-secondary"
-        :disabled="busy"
-        @click="newConversation"
-      >
-        New conversation
-      </button>
     </div>
 
     <Banner
@@ -368,51 +616,84 @@ export default defineComponent({
       {{ check.message }}
     </Banner>
 
-    <div class="conversation">
-      <template
-        v-for="(t, i) in turns"
-        :key="i"
-      >
-        <AgentTurn :turn="t" />
-        <div
-          v-if="t.error"
-          class="turn-error"
-        >
-          {{ t.error }}
+    <div class="layout">
+      <HistoryList
+        class="sidebar"
+        :groups="groups"
+        :selected-id="contextId"
+        :loading="historyLoading"
+        :not-listed="notListed"
+        :error="historyError"
+        @open="openConversation"
+        @new="newConversation"
+      />
+
+      <div class="main">
+        <div class="conversation">
+          <template
+            v-for="(t, i) in turns"
+            :key="i"
+          >
+            <AgentTurn :turn="t" />
+            <div
+              v-if="t.error"
+              class="turn-error"
+            >
+              {{ t.error }}
+            </div>
+            <PauseCard
+              v-if="t.pause"
+              :pause="t.pause"
+              :busy="held || !ready"
+              @decide="(choices, answers) => decide(i, choices, answers)"
+            />
+            <div
+              v-if="t.pauseMsg"
+              class="turn-error"
+            >
+              {{ t.pauseMsg }}
+            </div>
+          </template>
+          <div
+            v-if="loadingConv"
+            class="turn-notice"
+          >
+            {{ loadingConvMsg }}
+          </div>
+          <div
+            v-if="following"
+            class="turn-notice"
+          >
+            {{ workingMsg }}
+          </div>
+          <div
+            v-if="convMsg"
+            class="turn-error"
+          >
+            {{ convMsg }}
+          </div>
         </div>
-        <PauseCard
-          v-if="t.pause"
-          :pause="t.pause"
-          :busy="busy || !ready"
-          @decide="(choices, answers) => decide(i, choices, answers)"
+
+        <Composer
+          :disabled="!ready || following || loadingConv"
+          :busy="busy"
+          @send="send"
+          @stop="stop"
         />
-        <div
-          v-if="t.pauseMsg"
-          class="turn-error"
-        >
-          {{ t.pauseMsg }}
-        </div>
-      </template>
+
+        <Diagnostics
+          :check="check"
+          :outcome="outcome"
+          :log="log"
+        />
+      </div>
     </div>
-
-    <Composer
-      :disabled="!ready"
-      :busy="busy"
-      @send="send"
-      @stop="stop"
-    />
-
-    <Diagnostics
-      :check="check"
-      :outcome="outcome"
-      :log="log"
-    />
   </div>
 </template>
 
 <style lang="scss" scoped>
 .kagent-chat {
-  max-width: 1100px;
+  max-width: 1360px;
   color: var(--body-text);
 }
 
@@ -433,8 +714,29 @@ export default defineComponent({
   color: var(--muted);
 }
 
+.layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+}
+
 .conversation {
   margin: 12px 0;
+}
+
+.turn-notice {
+  color: var(--muted);
+  font-style: italic;
+  padding: 4px 12px;
+  margin: 4px 0 12px;
 }
 
 .turn-error {

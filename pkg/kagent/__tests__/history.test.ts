@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, no-undef, camelcase */
 import {
-  getPaused, getTranscript, HistoryError, HistoryErrorCode, listConversations
+  Conversation, followTranscript, getPaused, getTranscript, groupByDay, HistoryError, HistoryErrorCode, listConversations
 } from '../utils/history';
+import { Transcript } from '../utils/normalise';
 import { KagentTarget } from '../utils/kagent';
 import { MockResponse, mockFetch } from './fetchMock';
 
@@ -292,5 +293,157 @@ describe('getPaused', () => {
 
     expect(await code(getPaused(t, 'tok', 'other', 't1'))).toBe('not-found');
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('groupByDay', () => {
+  // Local-time noon on 20 Nov 2026: far from any DST change.
+  const now = new Date(2026, 10, 20, 12, 0).getTime();
+  const at = (d: number, h: number, m = 0) => new Date(2026, 10, d, h, m).getTime();
+  const c = (id: string, updated: number | null): Conversation => ({
+    id, title: id, updated
+  });
+
+  it('buckets today, yesterday, older and undated, keeping order', () => {
+    const list = [
+      c('later-today', at(20, 13)), // a little ahead of now (clock skew)
+      c('today', at(20, 0, 0)),
+      c('undated', null),
+      c('yesterday-late', at(19, 23, 59)),
+      c('yesterday', at(19, 0, 0)),
+      c('older', at(18, 23, 59)),
+      c('old', at(1, 9)),
+    ];
+
+    expect(groupByDay(list, now).map((g) => [g.label, g.items.map((i) => i.id)])).toEqual([
+      ['Today', ['later-today', 'today']],
+      ['Yesterday', ['yesterday-late', 'yesterday']],
+      ['Earlier', ['undated', 'older', 'old']],
+    ]);
+  });
+
+  it('omits empty groups', () => {
+    expect(groupByDay([], now)).toEqual([]);
+    expect(groupByDay([c('old', at(1, 9))], now).map((g) => g.label)).toEqual(['Earlier']);
+    expect(groupByDay([c('y', at(19, 8))], now).map((g) => g.label)).toEqual(['Yesterday']);
+  });
+});
+
+describe('followTranscript', () => {
+  const tr = (running: boolean, n = 0): Transcript => ({
+    turns: [{
+      user: `m${ n }`, items: [], state: ''
+    }],
+    running
+  });
+
+  afterEach(() => {
+    expect(jest.getTimerCount()).toBe(0); // no leaked timers
+    jest.useRealTimers();
+  });
+
+  /** Runs pending promise callbacks between timer steps. */
+  const flush = async() => {
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+  };
+
+  it('follows a running transcript until it settles', async() => {
+    jest.useFakeTimers('modern');
+    const seq = [tr(true, 1), tr(true, 2), tr(false, 3)];
+    let calls = 0;
+    const load = jest.fn(async() => seq[calls++]);
+    const onUpdate = jest.fn();
+    const p = followTranscript(load, {
+      intervalMs: 3000, maxMs: 60_000, signal: new AbortController().signal, onUpdate
+    });
+
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      jest.advanceTimersByTime(3000);
+    }
+    const last = await p;
+
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(last).toBe(seq[2]);
+    expect(onUpdate.mock.calls.map((a) => a[0])).toEqual(seq);
+  });
+
+  it('waits an interval before each load', async() => {
+    jest.useFakeTimers('modern');
+    const load = jest.fn(async() => tr(false));
+    const p = followTranscript(load, {
+      intervalMs: 3000, maxMs: 60_000, signal: new AbortController().signal, onUpdate: () => undefined
+    });
+
+    jest.advanceTimersByTime(2999);
+    await flush();
+    expect(load).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    await p;
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('abort stops it early', async() => {
+    jest.useFakeTimers('modern');
+    const load = jest.fn(async() => tr(true));
+    const ac = new AbortController();
+    const p = followTranscript(load, {
+      intervalMs: 3000, maxMs: 60_000, signal: ac.signal, onUpdate: () => undefined
+    });
+    const settled = p.then(() => 'resolved', (e) => e.name);
+
+    await flush();
+    jest.advanceTimersByTime(3000);
+    await flush();
+    ac.abort();
+
+    expect(await settled).toBe('AbortError');
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('an already aborted signal loads nothing', async() => {
+    jest.useFakeTimers('modern');
+    const load = jest.fn(async() => tr(false));
+    const ac = new AbortController();
+
+    ac.abort();
+    await expect(followTranscript(load, {
+      intervalMs: 3000, maxMs: 60_000, signal: ac.signal, onUpdate: () => undefined
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('gives up at the maxMs cap with the last transcript', async() => {
+    jest.useFakeTimers('modern');
+    const load = jest.fn(async() => tr(true));
+    const p = followTranscript(load, {
+      intervalMs: 3000, maxMs: 9000, signal: new AbortController().signal, onUpdate: () => undefined
+    });
+
+    for (let i = 0; i < 5; i++) {
+      await flush();
+      jest.advanceTimersByTime(3000);
+    }
+    const last = await p;
+
+    expect(last.running).toBe(true);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('passes a load error through and stops', async() => {
+    jest.useFakeTimers('modern');
+    const load = jest.fn(async(): Promise<Transcript> => {
+      throw new HistoryError('not-found');
+    });
+    const p = followTranscript(load, {
+      intervalMs: 3000, maxMs: 60_000, signal: new AbortController().signal, onUpdate: () => undefined
+    });
+    const settled = p.then(() => 'resolved', (e) => (e as HistoryError).code);
+
+    jest.advanceTimersByTime(3000);
+    expect(await settled).toBe('not-found');
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });

@@ -161,3 +161,103 @@ export async function getPaused(t: KagentTarget, csrf: string, contextId: string
 
   return p;
 }
+
+// ---------- Sidebar groups ----------
+
+export type DayLabel = 'Today' | 'Yesterday' | 'Earlier';
+
+/** Local midnight of the day daysBack days before now's day. */
+function startOfDay(now: number, daysBack: number): number {
+  const d = new Date(now);
+
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysBack).getTime();
+}
+
+/**
+ * list split by local calendar day relative to now, keeping its order.
+ * Undated conversations go to Earlier, and anything after now (clock skew)
+ * to Today. Empty groups are left out.
+ */
+export function groupByDay(list: Conversation[], now: number): { label: DayLabel; items: Conversation[] }[] {
+  const today = startOfDay(now, 0);
+  const yesterday = startOfDay(now, 1);
+  const groups: { label: DayLabel; items: Conversation[] }[] = [
+    { label: 'Today', items: [] },
+    { label: 'Yesterday', items: [] },
+    { label: 'Earlier', items: [] },
+  ];
+
+  for (const c of list) {
+    const u = c.updated;
+    const g = u === null ? 2 : u >= today ? 0 : u >= yesterday ? 1 : 2;
+
+    groups[g].items.push(c);
+  }
+
+  return groups.filter((g) => g.items.length > 0);
+}
+
+// ---------- Following a running turn ----------
+
+/** How often a running conversation is re-read. */
+export const FOLLOW_INTERVAL_MS = 3000;
+
+function abortError(): Error {
+  const e = new Error('follow aborted');
+
+  e.name = 'AbortError';
+
+  return e;
+}
+
+/** Resolves after ms, or rejects with an AbortError as soon as signal
+ *  aborts; the timer never outlives either. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(abortError());
+
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Re-reads a conversation with load every intervalMs (waiting first) and
+ * passes each read to onUpdate, until its last turn stops running or maxMs
+ * has passed; resolves to the last read (still running at the cap).
+ * Rejects with an AbortError when signal aborts, and with load's error if a
+ * read fails: the caller decides what a failed read means.
+ */
+export async function followTranscript(
+  load: () => Promise<Transcript>,
+  opts: { intervalMs: number; maxMs: number; signal: AbortSignal; onUpdate: (t: Transcript) => void }
+): Promise<Transcript> {
+  const {
+    intervalMs, maxMs, signal, onUpdate
+  } = opts;
+  const start = Date.now();
+
+  for (;;) {
+    await sleep(intervalMs, signal);
+    const t = await load();
+
+    if (signal.aborted) {
+      throw abortError();
+    }
+    onUpdate(t);
+    if (!t.running || Date.now() - start >= maxMs) {
+      return t;
+    }
+  }
+}
