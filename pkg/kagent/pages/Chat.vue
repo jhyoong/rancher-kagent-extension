@@ -255,9 +255,10 @@ export default defineComponent({
       }
       if ('refusal' in res) {
         t.pauseMsg = res.message;
-        // A bad request leaves the card for the user to fix; anything else
-        // means this card can't be decided from here any more.
-        if (res.refusal !== 'bad-request') {
+        // A bad request leaves the card for the user to fix, and a failed
+        // history read for a retry; stale, forbidden and expired mean this
+        // card can't be decided from here any more.
+        if (res.refusal !== 'bad-request' && res.refusal !== 'failed') {
           t.pause = null;
         }
         if (res.refusal === 'expired' || res.refusal === 'forbidden') {

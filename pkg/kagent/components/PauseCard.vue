@@ -165,6 +165,15 @@ export default defineComponent({
       }
     },
 
+    // isComposing: Enter that confirms an IME composition doesn't send.
+    onEnter(e: KeyboardEvent) {
+      if (e.key !== 'Enter' || e.isComposing) {
+        return;
+      }
+      e.preventDefault();
+      this.emitDecision(false);
+    },
+
     /** Every key, reasons for rejected tools that have one, and the answers
      *  when the questions are answered (not skipped, no tool rejected). */
     emitDecision(skip: boolean) {
@@ -260,7 +269,7 @@ export default defineComponent({
             placeholder="Tell the agent why"
             :aria-label="`Reason for rejecting ${ it.name || 'tool' } (optional)`"
             :disabled="busy"
-            @keydown.enter.prevent="emitDecision(false)"
+            @keydown="onEnter"
           >
           <span
             class="count"
@@ -331,7 +340,7 @@ export default defineComponent({
             type="text"
             placeholder="Your answer"
             :aria-label="`${ q.question || `Question ${ i + 1 }` }: your answer`"
-            @keydown.enter.prevent="emitDecision(false)"
+            @keydown="onEnter"
           >
         </template>
       </fieldset>
