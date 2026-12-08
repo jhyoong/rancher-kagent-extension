@@ -9,6 +9,7 @@ import AgentPicker from '../components/AgentPicker.vue';
 import Composer from '../components/Composer.vue';
 import AgentTurn from '../components/AgentTurn.vue';
 import Diagnostics from '../components/Diagnostics.vue';
+import PauseCard from '../components/PauseCard.vue';
 import { QUERY_AGENT, QUERY_CONVERSATION } from '../config';
 import {
   AgentRef, DEFAULT_TARGET, KagentTarget, StreamItem,
@@ -18,6 +19,9 @@ import { AgentOption, buildAgentList, listAgents } from '../utils/agents';
 import { CheckResult, runCheck } from '../utils/check';
 import { ReplyOutcome, runReply } from '../utils/reply';
 import { Turn } from '../utils/transcript';
+import { Choice } from '../utils/decide';
+import { Pause } from '../utils/pause';
+import { decidedItems, prepareResume } from '../utils/resume';
 
 const MAX_LOG = 1000;
 const STORAGE_PREFIX = 'kagent.agent.';
@@ -25,9 +29,15 @@ const CHECKING_MSG = 'Checking kagent access…';
 
 const DEFAULT_AGENT: AgentRef = { namespace: DEFAULT_TARGET.agentNamespace, name: DEFAULT_TARGET.agentName };
 
-/** A turn plus the page's error line for it (outcome.error). */
+/** A turn plus the page's error line for it (outcome.error), and the step
+ *  it paused on while that waits for the user. */
 interface ChatTurn extends Turn {
   error: string;
+  /** set while the turn waits on a decision */
+  pause: Pause | null;
+  taskId: string;
+  /** why the last decision on this turn's step wasn't sent */
+  pauseMsg: string;
 }
 
 function readStored(key: string): string {
@@ -50,7 +60,7 @@ export default defineComponent({
   name: 'KagentChat',
 
   components: {
-    Banner, AgentPicker, Composer, AgentTurn, Diagnostics
+    Banner, AgentPicker, Composer, AgentTurn, Diagnostics, PauseCard
   },
 
   data() {
@@ -210,6 +220,62 @@ export default defineComponent({
         this.contextId = newId();
       }
       const contextId = this.contextId;
+      const body = streamBody({ text, contextId });
+
+      await this.reply(text, body);
+    },
+
+    /**
+     * Decides the step turns[i] paused on. The step is re-read from kagent
+     * and the decision checked against that before anything is sent; busy
+     * locks the card and the composer meanwhile.
+     */
+    async decide(i: number, choices: Record<string, Choice>, answers: string[][] | null) {
+      const t = this.turns[i];
+
+      if (this.busy || !this.ready || !t || !t.pause) {
+        return;
+      }
+      const epoch = this.epoch;
+      const target = this.target;
+      const csrf = this.csrf();
+      const contextId = this.contextId;
+
+      this.busy = true;
+      t.pauseMsg = '';
+      let res: Awaited<ReturnType<typeof prepareResume>>;
+
+      try {
+        res = await prepareResume(target, csrf, contextId, t.taskId, choices, answers);
+      } finally {
+        this.busy = false;
+      }
+      if (epoch !== this.epoch) {
+        return; // conversation changed meanwhile
+      }
+      if ('refusal' in res) {
+        t.pauseMsg = res.message;
+        // A bad request leaves the card for the user to fix; anything else
+        // means this card can't be decided from here any more.
+        if (res.refusal !== 'bad-request') {
+          t.pause = null;
+        }
+        if (res.refusal === 'expired' || res.refusal === 'forbidden') {
+          this.check = { outcome: res.refusal === 'expired' ? 'expired' : 'no-access', message: res.message };
+        }
+
+        return;
+      }
+      // The card becomes the decided items, as validated; the resumed reply
+      // follows as a turn without a user line.
+      t.pause = null;
+      t.items.push(...decidedItems(res.pause, choices, answers));
+      await this.reply('', res.body);
+    },
+
+    /** Runs one streamed reply into a new turn showing user (empty for a
+     *  resumed step). */
+    async reply(user: string, body: object) {
       const target = this.target;
       const csrf = this.csrf();
       const epoch = this.epoch;
@@ -218,7 +284,7 @@ export default defineComponent({
       this.outcome = null;
       this.log = [];
       this.turns.push({
-        user: text, items: [], state: '', error: ''
+        user, items: [], state: '', error: '', pause: null, taskId: '', pauseMsg: ''
       });
       // The reactive proxy, not the raw object: runReply mutates turn.items
       // in place and those changes must render while the reply streams.
@@ -228,7 +294,7 @@ export default defineComponent({
       this.abort = abort;
       try {
         const outcome = await runReply(
-          (signal) => openStream(target, csrf, streamBody({ text, contextId }), signal),
+          (signal) => openStream(target, csrf, body, signal),
           turn,
           {
             signal:   abort.signal,
@@ -246,6 +312,10 @@ export default defineComponent({
         }
         this.outcome = outcome;
         turn.error = outcome.error || '';
+        if (outcome.pause) {
+          turn.pause = outcome.pause;
+          turn.taskId = outcome.taskId;
+        }
         // The session or the role went away: block the composer like the
         // access check would, instead of letting every send fail.
         if (outcome.result === 'expired' || outcome.result === 'no-access') {
@@ -287,13 +357,15 @@ export default defineComponent({
     <Banner
       v-if="!check"
       color="info"
-      :label="checkingMsg"
-    />
+    >
+      {{ checkingMsg }}
+    </Banner>
     <Banner
       v-else-if="!ready"
       color="error"
-      :label="check.message"
-    />
+    >
+      {{ check.message }}
+    </Banner>
 
     <div class="conversation">
       <template
@@ -306,6 +378,18 @@ export default defineComponent({
           class="turn-error"
         >
           {{ t.error }}
+        </div>
+        <PauseCard
+          v-if="t.pause"
+          :pause="t.pause"
+          :busy="busy || !ready"
+          @decide="(choices, answers) => decide(i, choices, answers)"
+        />
+        <div
+          v-if="t.pauseMsg"
+          class="turn-error"
+        >
+          {{ t.pauseMsg }}
         </div>
       </template>
     </div>
