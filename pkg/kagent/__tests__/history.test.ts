@@ -288,7 +288,11 @@ describe('getPaused', () => {
     const tasks = pausedTasks();
 
     (tasks[1].status.message as any).parts = [approvalPart, {
-      kind: 'data', metadata: { kagent_type: 'function_call', kagent_is_long_running: true }, data: { id: 'cred', name: 'adk_request_credential', args: {} }
+      kind:     'data',
+      metadata: { kagent_type: 'function_call', kagent_is_long_running: true },
+      data:     {
+        id: 'cred', name: 'adk_request_credential', args: {}
+      }
     }];
     mockFetch([listOf([{ id: s1 }]), ok(tasks)]);
     const p = await getPaused(t, 'tok', s1, 't1');
@@ -301,8 +305,12 @@ describe('getPaused', () => {
     ['a part that is not an object', 'oops'],
     ['a null part', null],
     ['a part with a non-string kind', { kind: 5, data: {} }],
-    ['a part whose metadata is not an object', { kind: 'data', metadata: 'x', data: {} }],
-    ['a part whose metadata is an array', { kind: 'text', metadata: [], text: 'hi' }],
+    ['a part whose metadata is not an object', {
+      kind: 'data', metadata: 'x', data: {}
+    }],
+    ['a part whose metadata is an array', {
+      kind: 'text', metadata: [], text: 'hi'
+    }],
   ])('%s makes the pause unsupported (malformed)', async(_n, bad) => {
     const tasks = pausedTasks();
 
@@ -316,7 +324,9 @@ describe('getPaused', () => {
   it('a malformed part alone still counts as paused (unsupported)', async() => {
     const tasks = pausedTasks();
 
-    (tasks[1].status.message as any).parts = [{ kind: 'data', metadata: 7, data: approvalPart.data }];
+    (tasks[1].status.message as any).parts = [{
+      kind: 'data', metadata: 7, data: approvalPart.data
+    }];
     mockFetch([listOf([{ id: s1 }]), ok(tasks)]);
     expect((await getPaused(t, 'tok', s1, 't1')).unsupported).toBe('malformed');
   });
@@ -324,7 +334,9 @@ describe('getPaused', () => {
   it('null kind or metadata is not malformed', async() => {
     const tasks = pausedTasks();
 
-    (tasks[1].status.message as any).parts = [approvalPart, { kind: 'text', text: 'x', metadata: null }, { kind: null }];
+    (tasks[1].status.message as any).parts = [approvalPart, {
+      kind: 'text', text: 'x', metadata: null
+    }, { kind: null }];
     mockFetch([listOf([{ id: s1 }]), ok(tasks)]);
     expect((await getPaused(t, 'tok', s1, 't1')).unsupported).toBe('');
   });

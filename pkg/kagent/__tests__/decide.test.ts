@@ -91,8 +91,9 @@ describe('own keys only', () => {
 
   it('decisionBody keeps a __proto__ key', () => {
     const choices: Record<string, Choice> = Object.create(null);
+    const PROTO = '__proto__'; // a variable: choices.__proto__ is lint's no-proto
 
-    choices.__proto__ = { approve: false, reason: 'no' };
+    choices[PROTO] = { approve: false, reason: 'no' };
     choices.t1 = yes;
     const body = decisionBody('c', 't', pause(tool('__proto__'), tool('t1')), choices, null) as Body;
     const sent = JSON.parse(JSON.stringify(body)).params.message.parts[0].data;
