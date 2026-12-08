@@ -239,6 +239,15 @@ describe('Pause', () => {
       expect(addAll(conf('c', { id: 'bad key', name: 'x' }), ...parts).unsupported).toBe('invalid-key');
     });
 
+    it('a __proto__ key is invalid (it would drop out of a decision map)', () => {
+      const p = addAll(conf('c', { id: '__proto__', name: 'x' }));
+
+      expect(p.items).toHaveLength(1);
+      expect(p.items[0].key).toBe('__proto__');
+      expect(p.unsupported).toBe('invalid-key');
+      expect(addAll(approval(), conf('c2', { id: '__proto__', name: 'x' })).unsupported).toBe('invalid-key');
+    });
+
     it('empty confId keeps items', () => {
       const p = addAll(conf('', { id: 'call_del', name: 'x' }), conf('', { id: 'call_two', name: 'x' }));
 
@@ -316,6 +325,21 @@ describe('Pause', () => {
       p.addPart(LR, { id: 5, name: 'adk_request_confirmation' });
       p.addPart(...approval());
       expect(p.unsupported).toBe('malformed');
+    });
+
+    it('markMalformed flags the pause and is sticky', () => {
+      const p = new Pause();
+
+      p.markMalformed();
+      expect(p.unsupported).toBe('malformed');
+      expect(p.empty()).toBe(false);
+      p.addPart(...approval());
+      expect(p.unsupported).toBe('malformed');
+      expect(addAll(cred).unsupported).toBe('credential');
+      const c = addAll(cred);
+
+      c.markMalformed();
+      expect(c.unsupported).toBe('credential');
     });
 
     it('treats null fields like Go (zero value, not malformed)', () => {

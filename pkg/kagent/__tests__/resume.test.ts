@@ -160,7 +160,8 @@ describe('prepareResume', () => {
     expect(r.body.method).toBe('message/stream');
     expect(r.body.params.message.taskId).toBe('t1');
     expect(r.body.params.message.contextId).toBe(ctx);
-    const data = r.body.params.message.parts[0].data;
+    // As sent: the maps have no prototype, so compare the serialised body.
+    const data = JSON.parse(JSON.stringify(r.body)).params.message.parts[0].data;
 
     expect(data.decision_type).toBe('batch');
     expect(data.decisions).toStrictEqual({ call_del: 'approve', call_scale: 'reject' });

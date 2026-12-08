@@ -229,6 +229,13 @@ export class Pause {
     return true;
   }
 
+  /** A part of the status message couldn't be read (Go's typed decode
+   *  fails the whole read): it may hide a call waiting on a decision. */
+  markMalformed() {
+    this.malformed = true;
+    this.unsupported = this.computeUnsupported();
+  }
+
   /** The first matching reason, in precedence order. */
   private computeUnsupported(): Unsupported {
     if (this.credential) {
@@ -247,7 +254,9 @@ export class Pause {
       if (it.key === '' || it.confId === '') {
         empty = true;
       }
-      if (!validTaskId(it.key)) {
+      // A __proto__ key can't be set on a plain object: it would drop out
+      // of the decision, and kagent approves any key a decision leaves out.
+      if (!validTaskId(it.key) || it.key === '__proto__') {
         invalid = true;
       }
       if (seen.has(it.key)) {

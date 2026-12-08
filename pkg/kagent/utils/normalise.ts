@@ -33,6 +33,9 @@ interface Part {
   text: string;
   data: unknown;
   metadata: Obj | null;
+  /** not a part Go's typed decode reads: not an object, a non-string kind,
+   *  or metadata that isn't an object */
+  malformed: boolean;
 }
 
 interface Message {
@@ -62,11 +65,16 @@ function list(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [];
 }
 
+const absent = (v: unknown) => v === null || v === undefined;
+
 function readPart(v: unknown): Part {
   const p = isObj(v) ? v : {};
+  const malformed = !isObj(v) ||
+    (!absent(p.kind) && typeof p.kind !== 'string') ||
+    (!absent(p.metadata) && !isObj(p.metadata));
 
   return {
-    kind: str(p.kind), text: str(p.text), data: p.data, metadata: isObj(p.metadata) ? p.metadata : null
+    kind: str(p.kind), text: str(p.text), data: p.data, metadata: isObj(p.metadata) ? p.metadata : null, malformed
   };
 }
 
@@ -206,7 +214,11 @@ function step(t: Task): Pause | null {
   const p = new Pause();
 
   for (const pt of t.message.parts) {
-    if (pt.kind === 'data') {
+    // Skipping a part we can't read could leave a waiting key out of the
+    // decision, which kagent would approve: fail closed instead.
+    if (pt.malformed) {
+      p.markMalformed();
+    } else if (pt.kind === 'data') {
       p.addPart(pt.metadata, pt.data);
     }
   }

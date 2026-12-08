@@ -67,6 +67,49 @@ describe('validate', () => {
   });
 });
 
+describe('own keys only', () => {
+  it('validate does not count inherited properties as choices', () => {
+    // toString is inherited by every {}: it must not stand in for a choice.
+    expect(validate(pause(tool('toString')), {}, null)).toBe('keys-mismatch');
+    const choices: Record<string, Choice> = Object.create({ t2: yes });
+
+    choices.t1 = yes;
+    expect(validate(pause(tool('t1'), tool('t2')), choices, null)).toBe('keys-mismatch');
+  });
+
+  it('outcome does not read inherited decisions', () => {
+    const d: Decision = { type: 'batch', decisions: Object.create({ toString: 'reject' }) };
+
+    expect(outcome(d, 'toString')).toEqual({ approved: true, reason: '' });
+    expect(outcome(d, 'constructor')).toEqual({ approved: true, reason: '' });
+    const r: Decision = {
+      type: 'batch', decisions: { k: 'reject' }, reasons: Object.create({ k: 'inherited' })
+    };
+
+    expect(outcome(r, 'k')).toEqual({ approved: false, reason: '' });
+  });
+
+  it('decisionBody keeps a __proto__ key', () => {
+    const choices: Record<string, Choice> = Object.create(null);
+
+    choices.__proto__ = { approve: false, reason: 'no' };
+    choices.t1 = yes;
+    const body = decisionBody('c', 't', pause(tool('__proto__'), tool('t1')), choices, null) as Body;
+    const sent = JSON.parse(JSON.stringify(body)).params.message.parts[0].data;
+
+    expect(Object.keys(sent.decisions)).toEqual(['__proto__', 't1']);
+    expect(Object.getOwnPropertyDescriptor(sent.decisions, '__proto__')?.value).toBe('reject');
+    expect(Object.getOwnPropertyDescriptor(sent.rejection_reasons, '__proto__')?.value).toBe('no');
+  });
+
+  it('parseDecision keeps a __proto__ key', () => {
+    const d = parseDecision(JSON.parse('{"decision_type":"batch","decisions":{"__proto__":"reject"},"rejection_reasons":{"__proto__":"r"}}')) as Decision;
+
+    expect(Object.keys(d.decisions || {})).toEqual(['__proto__']);
+    expect(outcome(d, '__proto__')).toEqual({ approved: false, reason: 'r' });
+  });
+});
+
 describe('decisionBody', () => {
   it('builds an answers body', () => {
     const body = decisionBody('ctx', 'task', pause(qs('q', 1)), { q: yes }, [['a']]) as Body;
@@ -110,6 +153,12 @@ describe('decisionBody', () => {
     expect(BATCH_TEXT).toBe('Decided tool approvals');
   });
 
+  it('builds a batch with a rejected questions item and an approved tool', () => {
+    const body = decisionBody('c', 't', pause(qs('q', 1), tool('t')), { q: no, t: yes }, null) as Body;
+
+    expect(body.params.message.parts[0].data).toEqual({ decision_type: 'batch', decisions: { q: 'reject', t: 'approve' } });
+  });
+
   it('omits rejection_reasons when there are none', () => {
     const body = decisionBody('c', 't', pause(tool('t1'), tool('t2')), { t1: yes, t2: no }, null) as Body;
 
@@ -142,6 +191,11 @@ describe('parseDecision / outcome', () => {
     expect(d.answers).toEqual([['a'], []]);
     expect(d.decisions).toEqual({ t: 'reject' });
     expect(d.reasons).toEqual({ t: 'r' });
+  });
+
+  it('leaves answers undefined without ask_user_answers; an empty answer is []', () => {
+    expect((parseDecision({ decision_type: 'reject' }) as Decision).answers).toBeUndefined();
+    expect((parseDecision({ decision_type: 'approve', ask_user_answers: [{ answer: [] }] }) as Decision).answers).toEqual([[]]);
   });
 
   it('outcome: reject, approve, batch', () => {

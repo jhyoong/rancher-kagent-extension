@@ -22,6 +22,7 @@ export function validate(p: Pause, choices: Record<string, Choice>, answers: str
   if (p.unsupported !== '') {
     return 'unsupported';
   }
+  // Own keys only: an inherited property (toString) is not a choice.
   if (Object.keys(choices).length !== p.items.length) {
     return 'keys-mismatch';
   }
@@ -87,8 +88,10 @@ export function decisionBody(contextId: string, taskId: string, p: Pause, choice
     });
   }
 
-  const decisions: Record<string, string> = {};
-  const reasons: Record<string, string> = {};
+  // No prototype: a "__proto__" key is an own key and is serialised (on {}
+  // it would be dropped, and kagent approves a key the decision leaves out).
+  const decisions: Record<string, string> = Object.create(null);
+  const reasons: Record<string, string> = Object.create(null);
 
   for (const k of p.keys()) {
     const c = choices[k];
@@ -124,7 +127,7 @@ function strMap(v: unknown): Record<string, string> | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) {
     return undefined;
   }
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
 
   for (const [k, x] of Object.entries(v)) {
     if (typeof x === 'string') {
@@ -171,14 +174,19 @@ export function parseDecision(data: unknown): Decision | null {
   return out;
 }
 
+/** m[key] if it is m's own property, else undefined. */
+function own(m: Record<string, string> | undefined, key: string): string | undefined {
+  return m && Object.prototype.hasOwnProperty.call(m, key) ? m[key] : undefined;
+}
+
 /** What the decision means for the item with this key, as kagent reads it: a missing key in a batch counts as approved. */
 export function outcome(d: Decision, key: string): { approved: boolean; reason: string } {
   switch (d.type) {
   case 'reject':
     return { approved: false, reason: d.reason || '' };
   case 'batch':
-    if (d.decisions && d.decisions[key] === 'reject') {
-      return { approved: false, reason: (d.reasons && d.reasons[key]) || '' };
+    if (own(d.decisions, key) === 'reject') {
+      return { approved: false, reason: own(d.reasons, key) || '' };
     }
   }
 
