@@ -174,6 +174,11 @@ export class Pause {
     let parts: PauseCall[];
 
     try {
+      // An absent data part is Go's nil RawMessage, which fails to unmarshal;
+      // only an explicit null is a valid zero value at the top level.
+      if (data === undefined) {
+        throw new Malformed();
+      }
       const d = obj(data);
       const args = obj(d.args);
       const payload = obj(obj(args.toolConfirmation).payload);

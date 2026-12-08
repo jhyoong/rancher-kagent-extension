@@ -247,6 +247,38 @@ describe('Pause', () => {
     });
   });
 
+  describe('precedence', () => {
+    const nested = () => subagent([{
+      originalFunctionCall: {
+        id: 'in_1', name: 'a__NS__b', args: {}
+      }
+    }]);
+    const many = (n: number) => Array.from({ length: n }, (_, i) => approval(`conf-${ i }`, `call_${ i }`));
+
+    it('empty-id beats duplicate-key', () => {
+      const p = addAll(approval('conf-a', 'call_x'), approval('conf-b', 'call_x'), conf('c', { id: '', name: 'x' }));
+
+      expect(p.unsupported).toBe('empty-id');
+    });
+
+    it('too-many-items beats subagent-without-parts', () => {
+      expect(addAll(...many(51), subagent([])).unsupported).toBe('too-many-items');
+    });
+
+    it('subagent-without-parts beats nested-subagent', () => {
+      expect(addAll(subagent([]), nested()).unsupported).toBe('subagent-without-parts');
+    });
+
+    it('nested-subagent beats multiple-questions', () => {
+      expect(addAll(nested(), ask(), ask('adk-conf-2', 'call_xyz')).unsupported).toBe('nested-subagent');
+    });
+
+    it('credential beats malformed', () => {
+      expect(addAll([LR, 'oops'], cred).unsupported).toBe('credential');
+      expect(addAll(cred, [LR, 'oops']).unsupported).toBe('credential');
+    });
+  });
+
   describe('malformed', () => {
     it.each([
       ['id of wrong type', {
@@ -266,6 +298,14 @@ describe('Pause', () => {
       const p = new Pause();
 
       expect(p.addPart(LR, data)).toBe(true);
+      expect(p.unsupported).toBe('malformed');
+      expect(p.empty()).toBe(false);
+    });
+
+    it('flags a long-running call with no data (fails closed)', () => {
+      const p = new Pause();
+
+      expect(p.addPart(LR, undefined)).toBe(true);
       expect(p.unsupported).toBe('malformed');
       expect(p.empty()).toBe(false);
     });
