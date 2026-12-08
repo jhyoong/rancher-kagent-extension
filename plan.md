@@ -125,12 +125,12 @@ Use only APIs available on **both** 2.13 and 2.14 **[doc]**:
 | Area | From the portal | In the extension |
 | --- | --- | --- |
 | Login, sessions, token revocation, rate limiting, client IP, config | ~1,300 lines Go | **Dropped**: Rancher handles it |
-| Cluster list and kagent access check | `internal/clusters`, `internal/rancher` | Cluster comes from the route. Access check: SelfSubjectAccessReview through the same proxy plus an agent card fetch, ported to TS |
-| A2A streaming, event parsing | `internal/a2a` (events, tools) | Port to TS (`fetch` + stream reader) |
-| Tool approval / `ask_user` (HITL) | `internal/a2a` (pause, ask, decide), ~880 lines total in `a2a` | Port to TS, including the stale-step re-read before resuming |
-| History | `internal/history` (~550 lines) | Port to TS (kagent REST through the proxy) |
-| Chat UI | `static/chat.js` (1,254), `markdown.js` (317), `style.css` | Wrap in a Vue 3 component; reuse `markdown.js` as is (it escapes its input) |
-| Feedback | built-in log or external URL | External form link only |
+| Cluster list and kagent access check | `internal/clusters`, `internal/rancher` | **Done.** Cluster comes from the route. Access check: SelfSubjectAccessReview through the same proxy plus an agent card fetch, ported to TS (`utils/check.ts`, `utils/agents.ts`, `utils/kagent.ts`, `components/AgentPicker.vue`) |
+| A2A streaming, event parsing | `internal/a2a` (events, tools) | **Done.** Port to TS (`fetch` + stream reader) (`utils/sse.ts`, `utils/events.ts`, `utils/transcript.ts`, `utils/reply.ts`, `utils/tools.ts`) |
+| Tool approval / `ask_user` (HITL) | `internal/a2a` (pause, ask, decide), ~880 lines total in `a2a` | **Done.** Port to TS, including the stale-step re-read before resuming (`utils/pause.ts`, `utils/decide.ts`, `utils/resume.ts`, `components/PauseCard.vue`) |
+| History | `internal/history` (~550 lines) | **Done.** Port to TS (kagent REST through the proxy) (`utils/history.ts`, `utils/normalise.ts`, `components/HistoryList.vue`; also reopens pending approvals and follows unfinished replies) |
+| Chat UI | `static/chat.js` (1,254), `markdown.js` (317), `style.css` | **Done.** Wrapped in Vue 3 components; `markdown.js` reused as is (`pages/Chat.vue`, `components/AgentTurn.vue`, `ToolStep.vue`, `Composer.vue`, `Markdown.vue`, `Diagnostics.vue`, `utils/markdown.js`) |
+| Feedback | built-in log or external URL | External form link only. **Not done** (out of scope for 0.2.0) |
 
 The Go tests in the portal describe the expected behaviour and can be used as test cases for the TS port.
 
