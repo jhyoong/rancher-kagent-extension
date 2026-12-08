@@ -289,7 +289,7 @@ export default defineComponent({
           if (ev.state) {
             turn.state = ev.state;
           }
-          if (ev.confirmation) {
+          if (ev.pause) {
             turn.confirmation = true;
           }
           applyEvent(turn.items, ev);

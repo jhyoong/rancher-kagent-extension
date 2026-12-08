@@ -1,6 +1,10 @@
 // Parse one A2A JSON-RPC event from kagent's message/stream. Port of
 // parseEvent / ParseDataPart in RANK-proxy-webapp internal/a2a.
 
+import { Pause, CONFIRMATION_CALL, CREDENTIAL_CALL } from './pause';
+
+export { CONFIRMATION_CALL, CREDENTIAL_CALL };
+
 type Meta = Record<string, unknown> | undefined | null;
 
 export interface TextPart {
@@ -31,16 +35,13 @@ export interface A2AEvent {
   texts: TextPart[];
   calls: ToolCall[];
   results: ToolResult[];
-  /** True if the event carries an adk_request_confirmation call (HITL pause). */
-  confirmation: boolean;
+  /** HITL pause (tool approvals / questions); set when the event carries one. */
+  pause?: Pause;
   errCode?: number;
   errMessage?: string;
   /** Event structure without content: safe to show in diagnostics. */
   shape: string;
 }
-
-export const CONFIRMATION_CALL = 'adk_request_confirmation';
-export const CREDENTIAL_CALL = 'adk_request_credential';
 
 export class BadEventError extends Error {
   constructor() {
@@ -127,7 +128,7 @@ export function parseEvent(json: string): A2AEvent {
   }
 
   const ev: A2AEvent = {
-    kind: '', taskId: '', contextId: '', role: '', state: '', final: false, texts: [], calls: [], results: [], confirmation: false, shape: 'unknown'
+    kind: '', taskId: '', contextId: '', role: '', state: '', final: false, texts: [], calls: [], results: [], shape: 'unknown'
   };
 
   if (isObj(env.error)) {
@@ -194,6 +195,8 @@ export function parseEvent(json: string): A2AEvent {
   addMeta(msgMeta);
   const msgPartial = isPartial(msgMeta);
 
+  const pause = new Pause();
+
   for (const p of parts) {
     if (!isObj(p)) {
       continue;
@@ -203,9 +206,7 @@ export function parseEvent(json: string): A2AEvent {
     if (p.kind === 'text') {
       ev.texts.push({ text: String(p.text ?? ''), partial: msgPartial || isPartial(p.metadata) });
     } else if (p.kind === 'data') {
-      if (metaType(p.metadata) === 'function_call' && isObj(p.data) && p.data.name === CONFIRMATION_CALL) {
-        ev.confirmation = true;
-      }
+      pause.addPart(p.metadata, p.data);
       const { call, result } = parseDataPart(p.metadata, p.data);
 
       if (call) {
@@ -215,6 +216,10 @@ export function parseEvent(json: string): A2AEvent {
         ev.results.push(result);
       }
     }
+  }
+
+  if (!pause.empty()) {
+    ev.pause = pause;
   }
 
   let shape = ev.kind;

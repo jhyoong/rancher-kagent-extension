@@ -2,7 +2,7 @@ import { A2AEvent } from '../utils/events';
 import { applyEvent, TurnItem } from '../utils/transcript';
 
 const ev = (over: Partial<A2AEvent>): A2AEvent => ({
-  kind: 'status-update', taskId: 't', contextId: 'c', role: 'agent', state: 'working', final: false, texts: [], calls: [], results: [], confirmation: false, shape: '', ...over
+  kind: 'status-update', taskId: 't', contextId: 'c', role: 'agent', state: 'working', final: false, texts: [], calls: [], results: [], shape: '', ...over
 });
 
 describe('applyEvent', () => {
