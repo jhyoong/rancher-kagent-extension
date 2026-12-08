@@ -1,12 +1,17 @@
 <script lang="ts">
 // One exchange: the user's message and the agent's items, rendered by type.
-// Text is plain {{ }} for now (Markdown arrives in Task 7); ask/approval
-// items get their own rendering with the pause UI (Task 9).
+// Agent text goes through Markdown (DOM nodes only), tool calls through
+// ToolStep; ask/approval items get their own rendering with the pause UI
+// (Task 9).
 import { defineComponent, PropType } from 'vue';
 import { Turn } from '../utils/transcript';
+import Markdown from './Markdown.vue';
+import ToolStep from './ToolStep.vue';
 
 export default defineComponent({
   name: 'AgentTurn',
+
+  components: { Markdown, ToolStep },
 
   props: {
     turn: {
@@ -31,21 +36,12 @@ export default defineComponent({
         class="msg agent"
         :class="{ partial: it.partial }"
       >
-        {{ it.text }}
+        <Markdown :text="it.text" />
       </div>
-      <details
+      <ToolStep
         v-else-if="it.type === 'tool'"
-        class="tool"
-        :class="{ 'tool-error': it.isError }"
-      >
-        <summary>
-          <span class="tool-name">{{ it.name }}</span>
-          <span class="muted"> {{ it.summary }}</span>
-          <span class="muted"> {{ it.result === undefined ? '(running…)' : (it.isError ? '(error)' : '(done)') }}</span>
-        </summary>
-        <pre v-if="it.args">{{ it.args }}</pre>
-        <pre v-if="it.result !== undefined">{{ it.result }}</pre>
-      </details>
+        :item="it"
+      />
       <div
         v-else-if="it.type === 'notice'"
         class="notice muted"
@@ -76,6 +72,7 @@ export default defineComponent({
 }
 
 .msg.agent {
+  white-space: normal;
   background: var(--box-bg);
   margin-right: 10%;
 }
@@ -91,26 +88,5 @@ export default defineComponent({
 .notice {
   margin: 4px 0;
   font-size: 12px;
-}
-
-.tool {
-  margin: 4px 10% 4px 0;
-  padding: 4px 12px;
-  border-left: 3px solid var(--border);
-
-  .tool-name {
-    font-family: monospace;
-  }
-
-  pre {
-    white-space: pre-wrap;
-    word-break: break-word;
-    max-height: 300px;
-    overflow: auto;
-  }
-}
-
-.tool-error {
-  border-left-color: var(--error);
 }
 </style>
