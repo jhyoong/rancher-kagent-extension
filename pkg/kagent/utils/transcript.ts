@@ -1,6 +1,8 @@
 // Fold streamed A2A events into the items shown for one agent turn.
 
-import { A2AEvent, formatResult } from './events';
+import { A2AEvent } from './events';
+import { Question } from './pause';
+import { argsSummary, formatArgs, formatResult } from './tools';
 
 export interface TextItem {
   type: 'text';
@@ -13,18 +15,45 @@ export interface ToolItem {
   id: string;
   name: string;
   args: string;
+  /** short one-line summary of args for the collapsed line */
+  summary: string;
   result?: string;
   isError?: boolean;
 }
 
-export type TurnItem = TextItem | ToolItem;
+/** A line from the page itself, e.g. "Stopped." */
+export interface NoticeItem {
+  type: 'notice';
+  text: string;
+}
 
-function argsText(args: unknown): string {
-  if (args === undefined || args === null) {
-    return '';
-  }
+/** ask_user questions the agent paused on, and the user's answers. */
+export interface AskItem {
+  type: 'ask';
+  questions: Question[];
+  answers?: string[][];
+  skipped: boolean;
+  subagent: string;
+}
 
-  return JSON.stringify(args, null, 2);
+/** A tool approval the user decided. */
+export interface ApprovalItem {
+  type: 'approval';
+  name: string;
+  args: string;
+  subagent: string;
+  approved: boolean;
+  reason: string;
+}
+
+export type TurnItem = TextItem | ToolItem | NoticeItem | AskItem | ApprovalItem;
+
+/** One exchange: the user's message and the agent's reply so far. */
+export interface Turn {
+  user: string;
+  items: TurnItem[];
+  /** last task state seen */
+  state: string;
 }
 
 /**
@@ -82,7 +111,7 @@ export function applyEvent(items: TurnItem[], ev: A2AEvent): void {
   }
   for (const c of ev.calls) {
     items.push({
-      type: 'tool', id: c.id, name: c.name, args: argsText(c.args)
+      type: 'tool', id: c.id, name: c.name, args: formatArgs(c.args), summary: argsSummary(c.args)
     });
   }
   for (const r of ev.results) {
@@ -94,7 +123,7 @@ export function applyEvent(items: TurnItem[], ev: A2AEvent): void {
       call.isError = isError;
     } else {
       items.push({
-        type: 'tool', id: r.id, name: r.name, args: '', result: text, isError
+        type: 'tool', id: r.id, name: r.name, args: '', summary: '', result: text, isError
       });
     }
   }

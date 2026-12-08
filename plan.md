@@ -14,10 +14,12 @@ Nothing of ours runs server-side. Rancher serves the extension's JavaScript, and
 
 This doc is derived from the standalone portal `RANK-proxy-webapp`, which proves the kagent-via-Rancher-proxy approach. That project is unchanged; this is a separate project.
 
-**Not yet proven.** These need a spike (see [Next step](#next-step-spike)):
+**Proven on the lab** (see [Spike results](#spike-results-2026-12-08)): streaming a kagent reply (SSE) with `fetch` from a browser tab inside Rancher, through the ingress.
 
-- Streaming a kagent reply (SSE) with `fetch` from a browser tab inside Rancher, through each site's ingress.
-- The full air-gapped flow: build, mirror, import, install.
+**Not yet proven:**
+
+- The full air-gapped flow: build, mirror, import, install, upgrade.
+- Replies with a silent gap over 60s. The lab ingress cuts them at the ingress-nginx default; each site's ingress timeout must be raised.
 
 ### Evidence labels
 
@@ -27,6 +29,7 @@ This doc is derived from the standalone portal `RANK-proxy-webapp`, which proves
 | **[doc]** | Official docs or release notes (URLs in [Sources](#sources)). |
 | **[portal]** | Proven live by `RANK-proxy-webapp` (Rancher v2.14.0 lab, kagent 0.9.6). |
 | **[inferred]** | Reasoned from the above, not verified. |
+| **[spike]** | Proven by this project's spike on the lab Rancher (v2.14.0, kagent 0.9.6), 2026-12-08. |
 
 ## Scope
 
@@ -55,7 +58,7 @@ The call path, and the `services/proxy` RBAC gate on it, are the same as in the 
 
 ### Calling kagent from extension code
 
-- **Auth and CSRF.** The Rancher UI sends `withCredentials` and copies the `CSRF` cookie into an `x-api-csrf` header on every request (`shell/plugins/axios.js`) **[src]**. The `CSRF` cookie is readable by JS: the dashboard reads it through its cookie store. The session cookie `R_SESS` is HttpOnly and sent automatically. Rancher's norman API requires the header on non-GET requests. Whether the `/k8s/clusters` proxy also checks it is unverified, so always send it.
+- **Auth and CSRF.** The Rancher UI sends `withCredentials` and copies the `CSRF` cookie into an `x-api-csrf` header on every request (`shell/plugins/axios.js`) **[src]**. The `CSRF` cookie is readable by JS: the dashboard reads it through its cookie store. The session cookie `R_SESS` is HttpOnly and sent automatically. Rancher's norman API requires the header on non-GET requests, and only sets the `CSRF` cookie for browser user agents. The `/k8s/clusters` proxy does **not** check it: a POST with no header or a wrong one is accepted on v2.14.0 **[spike]**. Send it anyway, in case a later Rancher starts checking.
 - **Precedent.** Rancher's own UI already calls service-proxy URLs from the browser: `components/AlertTable.vue`, `pages/c/_cluster/monitoring`, and `pages/c/_cluster/longhorn` **[src]**.
 - **Streaming.** The dashboard's axios/store layer does not stream. Use native `fetch(url, { method: 'POST', credentials: 'include', headers: { 'x-api-csrf': csrf, Accept: 'text/event-stream', 'Content-Type': 'application/json' } })` and read `response.body.getReader()` **[inferred]**. SSE through the Rancher proxy works **[portal]**.
 - **CSP.** Rancher 2.13/2.14 have no UI Content-Security-Policy setting. One first appears on v2.16 (`ui-csp-policy`), and its default does not restrict `connect-src`. Same-origin calls are unaffected either way **[src]**.
@@ -122,12 +125,12 @@ Use only APIs available on **both** 2.13 and 2.14 **[doc]**:
 | Area | From the portal | In the extension |
 | --- | --- | --- |
 | Login, sessions, token revocation, rate limiting, client IP, config | ~1,300 lines Go | **Dropped**: Rancher handles it |
-| Cluster list and kagent access check | `internal/clusters`, `internal/rancher` | Cluster comes from the route. Access check: SelfSubjectAccessReview through the same proxy plus an agent card fetch, ported to TS |
-| A2A streaming, event parsing | `internal/a2a` (events, tools) | Port to TS (`fetch` + stream reader) |
-| Tool approval / `ask_user` (HITL) | `internal/a2a` (pause, ask, decide), ~880 lines total in `a2a` | Port to TS, including the stale-step re-read before resuming |
-| History | `internal/history` (~550 lines) | Port to TS (kagent REST through the proxy) |
-| Chat UI | `static/chat.js` (1,254), `markdown.js` (317), `style.css` | Wrap in a Vue 3 component; reuse `markdown.js` as is (it escapes its input) |
-| Feedback | built-in log or external URL | External form link only |
+| Cluster list and kagent access check | `internal/clusters`, `internal/rancher` | **Done.** Cluster comes from the route. Access check: SelfSubjectAccessReview through the same proxy plus an agent card fetch, ported to TS (`utils/check.ts`, `utils/agents.ts`, `utils/kagent.ts`, `components/AgentPicker.vue`) |
+| A2A streaming, event parsing | `internal/a2a` (events, tools) | **Done.** Port to TS (`fetch` + stream reader) (`utils/sse.ts`, `utils/events.ts`, `utils/transcript.ts`, `utils/reply.ts`, `utils/tools.ts`) |
+| Tool approval / `ask_user` (HITL) | `internal/a2a` (pause, ask, decide), ~880 lines total in `a2a` | **Done.** Port to TS, including the stale-step re-read before resuming (`utils/pause.ts`, `utils/decide.ts`, `utils/resume.ts`, `components/PauseCard.vue`) |
+| History | `internal/history` (~550 lines) | **Done.** Port to TS (kagent REST through the proxy) (`utils/history.ts`, `utils/normalise.ts`, `components/HistoryList.vue`; also reopens pending approvals and follows unfinished replies) |
+| Chat UI | `static/chat.js` (1,254), `markdown.js` (317), `style.css` | **Done.** Wrapped in Vue 3 components; `markdown.js` reused as is (`pages/Chat.vue`, `components/AgentTurn.vue`, `ToolStep.vue`, `Composer.vue`, `Markdown.vue`, `Diagnostics.vue`, `utils/markdown.js`) |
+| Feedback | built-in log or external URL | External form link only. **Not done** (out of scope for 0.2.0) |
 
 The Go tests in the portal describe the expected behaviour and can be used as test cases for the TS port.
 
@@ -162,6 +165,8 @@ The Go tests in the portal describe the expected behaviour and can be used as te
 
 ## Next step: spike
 
+**Status: the spike is done.** See [Spike results](#spike-results-2026-12-08).
+
 On one lab Rancher (preferably **2.13.5+**, the more restrictive target):
 
 1. Create the extension pinned to shell 3.0.8, with one cluster-level page.
@@ -171,6 +176,21 @@ On one lab Rancher (preferably **2.13.5+**, the more restrictive target):
 5. Confirm on 2.14.x as well.
 
 **Exit criteria:** events arrive incrementally in the browser, a POST with `x-api-csrf` is accepted, the extension installs from the private registry with no outbound internet, and the upgrade path works.
+
+### Spike results (2026-12-08)
+
+Lab: Rancher **v2.14.0** (below the 2.14.1 floor; fine for a developer load, not for the catalog install), RKE2 ingress-nginx, kagent 0.9.6 on the `local` cluster. Non-admin user with cluster-owner on `local`.
+
+| Step | Result |
+| --- | --- |
+| 1. Extension, shell 3.0.8, cluster page | Done. Built with Node 24 and yarn 1.22; 24 unit tests pass. |
+| 2. Agent card + `message/stream` | **Pass.** Developer load from another machine on the LAN, in the browser. Also checked with curl: `text/event-stream`, 10 events over about 4s, arriving one by one (tool call, tool result, text chunks, `final:true`). |
+| POST with `x-api-csrf` | **Pass**, but the proxy doesn't check the header at all (see [Calling kagent](#calling-kagent-from-extension-code)). |
+| 3. Long tool call | **Fails at 60s.** A silent stream through the same ingress and proxy was cut at exactly 60.0s. The `rancher` Ingress has no timeout annotations, so it uses ingress-nginx's default `proxy-read-timeout` of 60s. Fix per site: Rancher Helm `ingress.extraAnnotations` with `nginx.ingress.kubernetes.io/proxy-read-timeout` and `proxy-send-timeout` set to `"600"`, then re-test. |
+| 4. ECI build, private registry, import, install, upgrade | Not done. Needs 2.14.1+ (or 2.13.5+), a private registry, and jq + yq on the build machine. |
+| 5. 2.13.x | Not done. |
+
+**Developer-load gotcha:** Rancher is https, so a developer-load URL that isn't `localhost` must be https too, or the browser blocks it as mixed content. Serve `dist-pkg` over https with a certificate for the build machine's IP, and accept that certificate in the browser once before loading.
 
 ## Sources
 

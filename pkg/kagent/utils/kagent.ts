@@ -62,6 +62,48 @@ export class HttpError extends Error {
   }
 }
 
+/** An error kagent reported in its {error, data, message} envelope. */
+export class KagentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'KagentError';
+  }
+}
+
+export interface AgentRef {
+  namespace: string;
+  name: string;
+}
+
+export function refString(a: AgentRef): string {
+  return `${ a.namespace }/${ a.name }`;
+}
+
+function dnsLabel(s: string): boolean {
+  return s.length > 0 && s.length <= 63 && /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(s);
+}
+
+function dnsSubdomain(s: string): boolean {
+  return s.length > 0 && s.length <= 253 && s.split('.').every(dnsLabel);
+}
+
+/** Namespace is a DNS-1123 label, name a DNS-1123 subdomain. */
+export function validRef(a: AgentRef): boolean {
+  return dnsLabel(a.namespace) && dnsSubdomain(a.name);
+}
+
+/** "ns/name" -> AgentRef, or null unless both parts are valid k8s names. */
+export function parseRef(s: string): AgentRef | null {
+  const parts = s.split('/');
+
+  if (parts.length !== 2) {
+    return null;
+  }
+  const ref = { namespace: parts[0], name: parts[1] };
+
+  return validRef(ref) ? ref : null;
+}
+
 export interface Timed<T> {
   ms: number;
   status: number;
@@ -98,6 +140,17 @@ async function getJSON<T = any>(url: string, csrf: string): Promise<Timed<T>> {
   return {
     ms: Math.round(performance.now() - start), status: r.status, value
   };
+}
+
+/** GET {proxyBase}{path} and unwrap kagent's {error, data, message} envelope. */
+export async function getEnvelope<T = unknown>(t: KagentTarget, path: string, csrf: string): Promise<T> {
+  const { value } = await getJSON(`${ proxyBase(t) }${ path }`, csrf);
+
+  if (value?.error) {
+    throw new KagentError(String(value.message || 'kagent returned an error'));
+  }
+
+  return value?.data as T;
 }
 
 /** GET {BASE}/version, e.g. {"kagent_version":"0.9.6",...} */
@@ -215,8 +268,8 @@ export interface StreamOpen {
   items: AsyncGenerator<StreamItem>;
 }
 
-/** POST message/stream and read the reply as it arrives. */
-export async function sendMessageStream(t: KagentTarget, csrf: string, req: StreamRequest, signal?: AbortSignal): Promise<StreamOpen> {
+/** POST message/stream (body from streamBody) and read the reply as it arrives. */
+export async function openStream(t: KagentTarget, csrf: string, body: object, signal?: AbortSignal): Promise<StreamOpen> {
   const url = `${ agentPath(t) }/`;
   const start = performance.now();
   const r = await fetch(url, {
@@ -224,16 +277,16 @@ export async function sendMessageStream(t: KagentTarget, csrf: string, req: Stre
     credentials: 'include',
     signal,
     headers:     headers(csrf, { Accept: 'text/event-stream', 'Content-Type': 'application/json' }),
-    body:        JSON.stringify(streamBody(req)),
+    body:        JSON.stringify(body),
   });
 
   if (!r.ok || !r.body) {
     throw new HttpError(r.status, await bodySnippet(r), url);
   }
-  const body = r.body;
+  const stream = r.body;
 
   async function* items(): AsyncGenerator<StreamItem> {
-    for await (const raw of readSSE(body)) {
+    for await (const raw of readSSE(stream)) {
       const at = Math.round(performance.now() - start);
 
       try {

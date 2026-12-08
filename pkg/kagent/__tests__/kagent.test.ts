@@ -1,6 +1,8 @@
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-non-null-assertion, no-undef */
 import {
-  proxyBase, agentPath, readCsrfCookie, serviceName, streamBody
+  proxyBase, agentPath, readCsrfCookie, serviceName, streamBody, getEnvelope, KagentError, openStream, parseRef, refString, validRef
 } from '../utils/kagent';
+import { mockFetch } from './fetchMock';
 
 const t = {
   clusterId: 'c-m-abc12', namespace: 'kagent', service: 'http:kagent-controller:8083', agentNamespace: 'kagent', agentName: 'k8s-agent'
@@ -43,5 +45,50 @@ describe('streamBody', () => {
     expect((streamBody({
       text: 'x', contextId: 'c', taskId: 'tk'
     }) as any).params.message.taskId).toBe('tk');
+  });
+});
+
+describe('getEnvelope', () => {
+  it('unwraps data and sends the CSRF header', async() => {
+    const { calls } = mockFetch([{ body: { error: false, data: [1, 2] } }]);
+
+    await expect(getEnvelope(t, '/api/x', 'tok')).resolves.toStrictEqual([1, 2]);
+    expect(calls[0].url).toBe(`${ proxyBase(t) }/api/x`);
+    expect((calls[0].init.headers as any)['x-api-csrf']).toBe('tok');
+  });
+
+  it('throws KagentError on error:true', async() => {
+    mockFetch([{ body: { error: true, message: 'nope' } }]);
+    const e: any = await getEnvelope(t, '/api/x', 'tok').catch((x) => x);
+
+    expect(e).toBeInstanceOf(KagentError);
+    expect(e.message).toBe('nope');
+  });
+});
+
+describe('openStream', () => {
+  it('posts the given body with CSRF and event-stream accept', async() => {
+    const { calls } = mockFetch([{ body: 'data: {}\n\n', headers: { 'content-type': 'text/event-stream' } }]);
+    const body = streamBody({ text: 'hi', contextId: 'c' });
+    const open = await openStream(t, 'tok', body);
+
+    expect(open.status).toBe(200);
+    expect(calls[0].url).toBe(`${ agentPath(t) }/`);
+    expect(calls[0].init.method).toBe('POST');
+    expect((calls[0].init.headers as any)['x-api-csrf']).toBe('tok');
+    expect((calls[0].init.headers as any).Accept).toBe('text/event-stream');
+    expect(JSON.parse(calls[0].init.body as string)).toStrictEqual(body);
+  });
+});
+
+describe('agent refs', () => {
+  it('parses valid refs only', () => {
+    expect(parseRef('kagent/k8s-agent')).toStrictEqual({ namespace: 'kagent', name: 'k8s-agent' });
+    expect(parseRef('Bad/x')).toBeNull();
+    expect(parseRef('a')).toBeNull();
+    expect(parseRef('a/b/c')).toBeNull();
+    expect(refString({ namespace: 'a', name: 'b.c' })).toBe('a/b.c');
+    expect(validRef({ namespace: 'a.b', name: 'x' })).toBe(false);
+    expect(validRef({ namespace: 'a', name: 'x.y-z' })).toBe(true);
   });
 });

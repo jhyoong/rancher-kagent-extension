@@ -1,4 +1,4 @@
-import { parseEvent, BadEventError, formatResult } from '../utils/events';
+import { parseEvent, BadEventError } from '../utils/events';
 
 const status = (state: string, message?: object, extra: object = {}) => JSON.stringify({
   jsonrpc: '2.0',
@@ -72,7 +72,13 @@ describe('parseEvent', () => {
           kind:     'data',
           metadata: { kagent_type: 'function_call', kagent_is_long_running: true },
           data:     {
-            id: 'c2', name: 'adk_request_confirmation', args: {}
+            id:   'c2',
+            name: 'adk_request_confirmation',
+            args: {
+              originalFunctionCall: {
+                id: 't1', name: 'delete_pod', args: {}
+              }
+            }
           }
         },
         {
@@ -87,8 +93,37 @@ describe('parseEvent', () => {
 
     expect(ev.calls).toHaveLength(0);
     expect(ev.results).toHaveLength(0);
-    expect(ev.confirmation).toBe(true);
+    expect(ev.pause?.items).toHaveLength(1);
     expect(ev.final).toBe(true);
+  });
+
+  it('leaves pause unset when no confirmation is present', () => {
+    const ev = parseEvent(status('working', { role: 'agent', parts: [{ kind: 'text', text: 'hi' }] }));
+
+    expect(ev.pause).toBeUndefined();
+  });
+
+  it('parses a pause from an input-required status-update', () => {
+    const ev = parseEvent(status('input-required', {
+      role:  'agent',
+      parts: [{
+        kind:     'data',
+        metadata: { adk_type: 'function_call', adk_is_long_running: true },
+        data:     {
+          id:   'c1',
+          name: 'adk_request_confirmation',
+          args: {
+            originalFunctionCall: {
+              id: 't1', name: 'delete_pod', args: { name: 'x' }
+            }
+          }
+        }
+      }]
+    }, { final: true }));
+
+    expect(ev.pause?.items).toHaveLength(1);
+    expect(ev.pause?.items[0].key).toBe('t1');
+    expect(ev.pause?.unsupported).toBe('');
   });
 
   it('parses artifact-update, task and message kinds', () => {
@@ -140,14 +175,5 @@ describe('parseEvent', () => {
 
     expect(ev.shape).toBe('status-update state=working final=false parts=text meta=kagent_adk_partial');
     expect(ev.shape).not.toContain('SECRET');
-  });
-});
-
-describe('formatResult', () => {
-  it('renders MCP content, result and raw JSON', () => {
-    expect(formatResult({ content: [{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }], isError: true })).toStrictEqual({ text: 'a\nb', isError: true });
-    expect(formatResult({ result: 'ok' })).toStrictEqual({ text: 'ok', isError: false });
-    expect(formatResult({ result: { n: 1 } }).text).toBe('{\n  "n": 1\n}');
-    expect(formatResult(null)).toStrictEqual({ text: '', isError: false });
   });
 });
