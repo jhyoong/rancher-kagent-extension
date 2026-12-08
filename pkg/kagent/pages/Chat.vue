@@ -38,6 +38,8 @@ const LOADING_CONV_MSG = 'Loading conversation…';
 const LIST_FAILED_MSG = "Couldn't load conversations.";
 const CONV_NOT_FOUND_MSG = 'Conversation not found. Start a new conversation.';
 const CONV_FAILED_MSG = "Couldn't load conversation history. Open it again to retry.";
+const PENDING_MSG = 'Answer the request above to continue';
+const RELOAD_FAILED_MSG = "Couldn't reload this conversation after the decision failed; it may not have reached kagent. Open the conversation again to see where it is.";
 const FOLLOW_FAILED_MSG = "Couldn't follow this reply; kagent may still be working on it. Open the conversation again to see where it is.";
 
 const DEFAULT_AGENT: AgentRef = { namespace: DEFAULT_TARGET.agentNamespace, name: DEFAULT_TARGET.agentName };
@@ -121,6 +123,7 @@ export default defineComponent({
       checkingMsg:    CHECKING_MSG,
       workingMsg:     WORKING_MSG,
       loadingConvMsg: LOADING_CONV_MSG,
+      pendingMsg:     PENDING_MSG,
 
       // Sidebar: the agent's conversations as last listed, at listedAt.
       conversations:  [] as Conversation[],
@@ -171,6 +174,15 @@ export default defineComponent({
      *  working on the conversation's last turn */
     held(): boolean {
       return this.busy || this.following || this.loadingConv;
+    },
+
+    /** the last turn waits on a decision (an unsupported one too): only its
+     *  card takes input, as in kagent's own UI. A new message would start a
+     *  task beside the paused one. */
+    pending(): boolean {
+      const last = this.turns[this.turns.length - 1];
+
+      return !!last && !!last.pause;
     },
 
     groups(): ReturnType<typeof groupByDay> {
@@ -468,7 +480,7 @@ export default defineComponent({
     },
 
     async send(text: string) {
-      if (this.held || !this.ready) {
+      if (this.held || this.pending || !this.ready) {
         return;
       }
       if (!this.contextId) {
@@ -526,12 +538,60 @@ export default defineComponent({
       // follows as a turn without a user line.
       t.pause = null;
       t.items.push(...decidedItems(res.pause, choices, answers));
-      await this.reply('', res.body);
+      const out = await this.reply('', res.body);
+
+      // The reply failed before kagent took the decision, or may have: show
+      // the conversation as kagent has it, so a still-pending card comes
+      // back instead of the decided items. A running reply (cut off,
+      // stopped) is followed and settles on its own.
+      if (out && !out.running && out.result !== 'completed' && out.result !== 'input-required' && epoch === this.epoch) {
+        await this.reload(out.error || '');
+      }
+    },
+
+    /** Replaces the turns with the conversation as kagent stored it, after a
+     *  decision whose reply failed. why goes on a card that comes back. */
+    async reload(why: string) {
+      const epoch = this.epoch;
+      const target = this.target;
+      const csrf = this.csrf();
+      const contextId = this.contextId;
+      let tr: Transcript;
+
+      this.loadingConv = true;
+      try {
+        tr = await getTranscript(target, csrf, contextId);
+      } catch (e) {
+        if (epoch === this.epoch) {
+          this.loadingConv = false;
+          const code = historyCode(e);
+
+          if (code !== 'not-found' && !this.lostAccess(code)) {
+            this.convMsg = RELOAD_FAILED_MSG;
+          }
+        }
+
+        return;
+      }
+      if (epoch !== this.epoch) {
+        return;
+      }
+      this.loadingConv = false;
+      this.turns = chatTurns(tr);
+      const last = this.turns[this.turns.length - 1];
+
+      if (last && last.pause) {
+        last.pauseMsg = why;
+      }
+      if (tr.running) {
+        this.follow(false);
+      }
     },
 
     /** Runs one streamed reply into a new turn showing user (empty for a
-     *  resumed step). */
-    async reply(user: string, body: object) {
+     *  resumed step). Resolves to how it ended, or null if the conversation
+     *  changed meanwhile. */
+    async reply(user: string, body: object): Promise<ReplyOutcome | null> {
       const target = this.target;
       const csrf = this.csrf();
       const epoch = this.epoch;
@@ -547,6 +607,7 @@ export default defineComponent({
       const turn = this.turns[this.turns.length - 1];
       const abort = new AbortController();
       let settle: 'follow' | 'list' | '' = '';
+      let result: ReplyOutcome | null = null;
 
       this.abort = abort;
       try {
@@ -565,8 +626,9 @@ export default defineComponent({
         );
 
         if (epoch !== this.epoch) {
-          return; // cluster changed mid-reply
+          return null; // cluster changed mid-reply
         }
+        result = outcome;
         this.outcome = outcome;
         turn.error = outcome.error || '';
         if (outcome.pause) {
@@ -595,6 +657,8 @@ export default defineComponent({
       if (settle === 'list' && epoch === this.epoch) {
         this.loadHistory();
       }
+
+      return result;
     },
   },
 });
@@ -652,6 +716,7 @@ export default defineComponent({
             </div>
             <PauseCard
               v-if="t.pause"
+              :key="`${ t.taskId }:${ t.pause.keys().join(',') }`"
               :pause="t.pause"
               :busy="held || !ready"
               @decide="(choices, answers) => decide(i, choices, answers)"
@@ -684,8 +749,9 @@ export default defineComponent({
         </div>
 
         <Composer
-          :disabled="!ready || following || loadingConv"
+          :disabled="!ready || following || loadingConv || pending"
           :busy="busy"
+          :hint="pending ? pendingMsg : ''"
           @send="send"
           @stop="stop"
         />

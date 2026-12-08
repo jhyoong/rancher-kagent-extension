@@ -37,8 +37,9 @@ export default defineComponent({
     const tools = this.pause.items.filter((it) => it.kind === 'tool');
     const qi = this.pause.items.find((it) => it.kind === 'questions') || null;
     const qs = qi?.questions || [];
-    const decs: Record<string, Dec> = {};
-    const reasons: Record<string, string> = {};
+    // No prototype: an item key never reads (or misses) an inherited property.
+    const decs: Record<string, Dec> = Object.create(null);
+    const reasons: Record<string, string> = Object.create(null);
 
     for (const it of tools) {
       decs[it.key] = '';
@@ -180,7 +181,8 @@ export default defineComponent({
       if (skip ? !this.canSkip : !this.canSubmit) {
         return;
       }
-      const choices: Record<string, Choice> = {};
+      // No prototype, so every key is an own key and is sent.
+      const choices: Record<string, Choice> = Object.create(null);
       let answers: string[][] | null = null;
 
       for (const it of this.tools) {

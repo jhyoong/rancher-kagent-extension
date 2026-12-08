@@ -16,6 +16,11 @@ export default defineComponent({
       type:    Boolean,
       default: false,
     },
+    /** placeholder in place of the default one, e.g. while a step waits */
+    hint: {
+      type:    String,
+      default: '',
+    },
   },
 
   emits: ['send', 'stop'],
@@ -69,7 +74,7 @@ export default defineComponent({
     <textarea
       v-model="draft"
       rows="3"
-      :placeholder="placeholder"
+      :placeholder="hint || placeholder"
       :disabled="disabled || busy"
       @keydown="onKey"
     />
