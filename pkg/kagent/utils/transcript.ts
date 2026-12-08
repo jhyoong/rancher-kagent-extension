@@ -1,6 +1,7 @@
 // Fold streamed A2A events into the items shown for one agent turn.
 
-import { A2AEvent, formatResult } from './events';
+import { A2AEvent } from './events';
+import { formatResult } from './tools';
 
 export interface TextItem {
   type: 'text';

@@ -233,27 +233,3 @@ export function parseEvent(json: string): A2AEvent {
 
   return ev;
 }
-
-/** Render a tool response as text, as the portal does: MCP {content,isError}
- *  text items, else {result}, else pretty JSON. */
-export function formatResult(response: unknown): { text: string, isError: boolean } {
-  if (response === undefined || response === null) {
-    return { text: '', isError: false };
-  }
-  if (isObj(response)) {
-    if (Array.isArray(response.content)) {
-      const texts = response.content
-        .filter((it: any) => isObj(it) && it.type === 'text')
-        .map((it: any) => String(it.text ?? ''));
-
-      return { text: texts.join('\n'), isError: response.isError === true };
-    }
-    if ('result' in response) {
-      const r = response.result;
-
-      return { text: typeof r === 'string' ? r : JSON.stringify(r, null, 2), isError: false };
-    }
-  }
-
-  return { text: JSON.stringify(response, null, 2), isError: false };
-}

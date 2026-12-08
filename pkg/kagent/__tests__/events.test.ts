@@ -1,4 +1,4 @@
-import { parseEvent, BadEventError, formatResult } from '../utils/events';
+import { parseEvent, BadEventError } from '../utils/events';
 
 const status = (state: string, message?: object, extra: object = {}) => JSON.stringify({
   jsonrpc: '2.0',
@@ -140,14 +140,5 @@ describe('parseEvent', () => {
 
     expect(ev.shape).toBe('status-update state=working final=false parts=text meta=kagent_adk_partial');
     expect(ev.shape).not.toContain('SECRET');
-  });
-});
-
-describe('formatResult', () => {
-  it('renders MCP content, result and raw JSON', () => {
-    expect(formatResult({ content: [{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }], isError: true })).toStrictEqual({ text: 'a\nb', isError: true });
-    expect(formatResult({ result: 'ok' })).toStrictEqual({ text: 'ok', isError: false });
-    expect(formatResult({ result: { n: 1 } }).text).toBe('{\n  "n": 1\n}');
-    expect(formatResult(null)).toStrictEqual({ text: '', isError: false });
   });
 });
