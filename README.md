@@ -89,15 +89,20 @@ Then in Rancher (admin): **Extensions** → ⋮ → **Manage Extension Catalogs*
 
 To test an upgrade, bump `version` in **both** `package.json` and `pkg/kagent/package.json`, rebuild and push the new tag, then edit the catalog Deployment's image tag in `cattle-ui-plugin-system`.
 
-## Spike checklist
+## Lab checklist
 
-From [plan.md § Next step](plan.md#next-step-spike). Record results per site and version.
+From [plan.md § Next step](plan.md#next-step-spike), extended for the full chat. Record results per site and version. Run the chat items as a non-admin user.
 
 - [ ] **Install:** the extension installs from the private registry with no outbound internet. The kagent menu entry appears in a downstream cluster.
-- [ ] **Run checks:** all rows OK. The SSAR row proves the `x-api-csrf` POST is accepted.
-- [ ] **Streaming:** send "Which pods are not Ready?". *First event after* is well below the total time, and events arrive with small gaps (text appears progressively).
-- [ ] **Ingress timeouts:** ask for something that runs a slow tool (5+ min). Watch *current silence*. Pass: *End* says `final event`. Fail: `stream ended WITHOUT a final event` near 60 s (2.14 default ingress) or another fixed limit.
-- [ ] **Upgrade:** bump to 0.1.1, rebuild, swap the catalog image tag, update. The new version loads after a browser reload.
+- [ ] **Access check:** pick an agent. The check runs for it; open **Diagnostics** → *Access check* and confirm it passes. This also proves the `x-api-csrf` POST (SelfSubjectAccessReview) is accepted.
+- [ ] **Streaming:** send "Which pods are not Ready?". In **Diagnostics**, *First event after* is well below *Total*, and *Longest silent gap* is small (text appears progressively).
+- [ ] **Multi-turn and Stop:** send a second message in the same conversation and check it has the first one's context. Start a long reply and press **Stop**; *Result* in Diagnostics says `cancelled`.
+- [ ] **Markdown and tool steps:** ask for a table. It renders as a table. Tool calls show as collapsed rows that expand to arguments and result.
+- [ ] **Approval:** with `kagent/k8s-hitl-agent`, trigger a tool that needs approval. Test **Approve** and **Reject** with a reason (*Reason (optional)*); the card sends with **Send decision(s)**, or use **Approve all** / **Reject all**.
+- [ ] **ask_user:** trigger a question; answer it and use **Send answers**.
+- [ ] **History:** the sidebar lists past conversations grouped by day. Open one; reload the page with `?c=<id>` in the URL and the same conversation opens. Leave a conversation waiting for approval, reload, and the pending card shows again.
+- [ ] **Ingress timeout:** ask for something that runs a slow tool (5+ min, silent). Near 60 s (2.14 default ingress) the stream is cut; the page must then recover the reply from the stored transcript. Diagnostics shows *Result* and *Longest silent gap*; if *Result* says the agent may still be running, the page is following it.
+- [ ] **Upgrade:** build the next version (e.g. 0.2.1), swap the catalog image tag, update. The new version loads after a browser reload.
 - [ ] Repeat on 2.14.x.
 
 ## Notes

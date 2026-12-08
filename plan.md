@@ -165,6 +165,8 @@ The Go tests in the portal describe the expected behaviour and can be used as te
 
 ## Next step: spike
 
+**Status: the spike is done.** See [Spike results](#spike-results-2026-12-08).
+
 On one lab Rancher (preferably **2.13.5+**, the more restrictive target):
 
 1. Create the extension pinned to shell 3.0.8, with one cluster-level page.
